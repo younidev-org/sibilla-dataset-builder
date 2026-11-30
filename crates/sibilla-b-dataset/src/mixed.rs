@@ -14,7 +14,10 @@ use sibilla_b_output::{
 };
 use sibilla_b_schema::{
     Status,
-    mixed::{COMMON_SCHEMA, CONTRACT, ClamavStatus, DETECTOR, FormatId, LEGACY_CONTRACT, REGISTRY},
+    mixed::{
+        COMMON_SCHEMA, CONTRACT, ClamavStatus, DETECTOR, FormatId, LEGACY_CONTRACT, REGISTRY,
+        SCAN_METADATA_CONTRACT,
+    },
     valid_sample_id,
 };
 use std::{
@@ -279,8 +282,10 @@ fn parse_assignments(
 
 fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
     ensure!(
-        matches!(metadata.contract.as_str(), CONTRACT | LEGACY_CONTRACT)
-            && metadata.format_registry == REGISTRY
+        matches!(
+            metadata.contract.as_str(),
+            CONTRACT | SCAN_METADATA_CONTRACT | LEGACY_CONTRACT
+        ) && metadata.format_registry == REGISTRY
             && metadata.common_schema_id == COMMON_SCHEMA
             && metadata.detector == DETECTOR,
         "unsupported mixed-format base package"
@@ -310,7 +315,7 @@ fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
         "report.json".into(),
     ]);
     for name in ["additional-requests.jsonl", "clamav.jsonl"] {
-        if metadata.contract == CONTRACT && metadata.artifact_sha256.contains_key(name) {
+        if metadata.contract != LEGACY_CONTRACT && metadata.artifact_sha256.contains_key(name) {
             paths.insert(name.into());
         }
     }
@@ -376,9 +381,11 @@ fn validate_tables(base: &Path, metadata: &BaseMetadata) -> Result<BTreeMap<Stri
         if usable {
             ensure!(
                 row["view_id"].as_str() == Some(view_name)
-                    && metadata.views.contains_key(view_name)
-                    && row["feature_schema_id"].as_str()
-                        == Some(view.and_then(FormatId::schema).unwrap_or(COMMON_SCHEMA)),
+                    && metadata
+                        .views
+                        .get(view_name)
+                        .is_some_and(|entry| row["feature_schema_id"].as_str()
+                            == Some(&entry.feature_schema_id)),
                 "outcome refers to an incompatible or missing feature view"
             );
         } else {
@@ -392,7 +399,7 @@ fn validate_tables(base: &Path, metadata: &BaseMetadata) -> Result<BTreeMap<Stri
             row["label"].is_null() || matches!(label, Some(0 | 1)),
             "invalid base label"
         );
-        let (year, clamav) = if metadata.contract == CONTRACT {
+        let (year, clamav) = if metadata.contract != LEGACY_CONTRACT {
             let year = row["year"]
                 .as_u64()
                 .and_then(|year| u16::try_from(year).ok());
@@ -432,7 +439,12 @@ fn validate_tables(base: &Path, metadata: &BaseMetadata) -> Result<BTreeMap<Stri
 
     let descriptors = sibilla_b_output::registry::registry()?;
     for (name, entry) in &metadata.views {
-        let view = View::new(entry.format, metadata.limits, &descriptors);
+        let view = View::for_schema(
+            entry.format,
+            metadata.limits,
+            &descriptors,
+            &entry.feature_schema_id,
+        )?;
         ensure!(
             view.metadata(entry.rows) == *entry,
             "incompatible schema for view {name}"

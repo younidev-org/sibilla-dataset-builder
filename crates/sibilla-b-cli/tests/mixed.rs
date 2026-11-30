@@ -110,7 +110,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
     assert_eq!(row(&unknown_id)["format_id"], "unknown");
     assert_eq!(row(&unknown_id)["view_id"], "common");
     assert_eq!(row(&ambiguous)["format_id"], "ambiguous");
-    assert_eq!(row(&script_id)["feature_schema_id"], "script-text-v1");
+    assert_eq!(row(&script_id)["feature_schema_id"], "shell-static-v2");
     assert_eq!(row(&mismatch)["failure_reason"], "sample_id_mismatch");
     assert_eq!(row(&missing)["failure_reason"], "input_read_failed");
     assert!(row(&mismatch)["view_id"].is_null());
@@ -245,7 +245,7 @@ fn bfsort_snapshot_preserves_occurrences_and_routes_once_per_hash() {
 
     let output = succeeds(&["schema", "--format", "elf"]);
     let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(schema["feature_schema_id"], "elf-v1");
+    assert_eq!(schema["feature_schema_id"], "elf-v2");
     assert!(
         schema["columns"]
             .as_array()

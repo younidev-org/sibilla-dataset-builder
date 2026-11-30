@@ -50,11 +50,40 @@ pub struct BaseMetadata {
 
 pub struct View {
     format: Option<FormatId>,
+    schema_id: &'static str,
     fields: Vec<(Field, Column, String)>,
 }
 
 impl View {
     pub fn new(format: Option<FormatId>, limits: Limits, registry: &[FeatureDescriptor]) -> Self {
+        let schema_id = format.and_then(FormatId::schema).unwrap_or(COMMON_SCHEMA);
+        Self::build(format, limits, registry, schema_id)
+    }
+
+    pub fn for_schema(
+        format: Option<FormatId>,
+        limits: Limits,
+        registry: &[FeatureDescriptor],
+        schema: &str,
+    ) -> Result<Self> {
+        let current = format.and_then(FormatId::schema).unwrap_or(COMMON_SCHEMA);
+        let schema_id = if schema == current {
+            current
+        } else {
+            format
+                .and_then(FormatId::previous_feature_schema)
+                .filter(|&previous| previous == schema)
+                .context("unsupported feature view schema")?
+        };
+        Ok(Self::build(format, limits, registry, schema_id))
+    }
+
+    fn build(
+        format: Option<FormatId>,
+        limits: Limits,
+        registry: &[FeatureDescriptor],
+        schema_id: &'static str,
+    ) -> Self {
         let mut fields = Vec::new();
         for descriptor in registry {
             if descriptor.role != FeatureRole::Predictive || descriptor.id == "common.magic_present"
@@ -80,7 +109,9 @@ impl View {
         if let Some((format, adapter)) =
             format.and_then(|f| f.adapter().map(|adapter| (f, adapter)))
         {
-            for &(name, unit) in adapter.columns() {
+            let extended =
+                format.previous_feature_schema().is_some() && Some(schema_id) == format.schema();
+            for &(name, unit) in adapter.columns(extended) {
                 if adapter == Adapter::Zip
                     && is_ooxml_field(name)
                     && !matches!(format, FormatId::Docx | FormatId::Xlsx | FormatId::Pptx)
@@ -94,14 +125,19 @@ impl View {
                         id,
                         unit: unit.into(),
                         data_type: DataType::Int64.to_string(),
-                        applicable: name != "external_relationship_count"
+                        applicable: !(name.starts_with("external_")
+                            || name == "executable_attachment_present")
                             || limits.stream_mode == StreamMode::Decoded,
                     },
                     name.into(),
                 ));
             }
         }
-        Self { format, fields }
+        Self {
+            format,
+            schema_id,
+            fields,
+        }
     }
 
     pub fn name(&self) -> &'static str {
@@ -109,9 +145,7 @@ impl View {
     }
 
     pub fn schema_id(&self) -> &'static str {
-        self.format
-            .and_then(FormatId::schema)
-            .unwrap_or(COMMON_SCHEMA)
+        self.schema_id
     }
 
     pub fn metadata(&self, rows: usize) -> ViewMetadata {

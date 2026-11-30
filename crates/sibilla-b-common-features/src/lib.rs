@@ -25,6 +25,11 @@ fn entropy(hist: &[f64]) -> f64 {
         .map(|p| p * p.log2())
         .sum::<f64>()
 }
+/// Shannon entropy in bits per byte for a bounded region.
+pub fn byte_entropy(bytes: &[u8]) -> f64 {
+    entropy(&histogram(bytes))
+}
+
 /// Compute SHA-256 and finite byte, histogram and block-entropy statistics.
 pub fn extract(bytes: &[u8]) -> CommonFeatures {
     extract_selected(

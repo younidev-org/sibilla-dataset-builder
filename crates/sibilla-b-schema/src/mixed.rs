@@ -6,7 +6,8 @@ use crate::{CommonFeatures, PdfFeatures, Status};
 use serde::{Deserialize, Serialize};
 
 pub const LEGACY_CONTRACT: &str = "sibilla-base-v1";
-pub const CONTRACT: &str = "sibilla-base-v2";
+pub const SCAN_METADATA_CONTRACT: &str = "sibilla-base-v2";
+pub const CONTRACT: &str = "sibilla-base-v3";
 pub const REGISTRY: &str = "sibilla-formats-v1";
 pub const DETECTOR: &str = "sibilla-content-v1";
 pub const COMMON_SCHEMA: &str = "common-v1";
@@ -55,18 +56,18 @@ registry! {
     Unknown => "unknown", "unknown", None, None;
     Ambiguous => "ambiguous", "ambiguous", None, None;
     Pe => "pe", "executable", Some("pe-v1"), Some(Binary);
-    Elf => "elf", "executable", Some("elf-v1"), Some(Binary);
+    Elf => "elf", "executable", Some("elf-v2"), Some(Binary);
     Macho => "macho", "executable", Some("macho-v1"), Some(Binary);
-    Pdf => "pdf", "document", Some(crate::SCHEMA_VERSION), Some(Pdf);
+    Pdf => "pdf", "document", Some("pdf-static-v6"), Some(Pdf);
     Rtf => "rtf", "document", None, None;
     Cfb => "cfb", "document", Some("cfb-directory-v1"), Some(Compound);
-    Docx => "docx", "document", Some("ooxml-package-v1"), Some(Zip);
+    Docx => "docx", "document", Some("docx-package-v2"), Some(Zip);
     Xlsx => "xlsx", "document", Some("ooxml-package-v1"), Some(Zip);
     Pptx => "pptx", "document", Some("ooxml-package-v1"), Some(Zip);
     Javascript => "javascript", "script", Some("script-text-v1"), Some(Script);
     Powershell => "powershell", "script", Some("script-text-v1"), Some(Script);
     Python => "python", "script", Some("script-text-v1"), Some(Script);
-    Shell => "shell", "script", Some("script-text-v1"), Some(Script);
+    Shell => "shell", "script", Some("shell-static-v2"), Some(Script);
     Batch => "batch", "script", Some("script-text-v1"), Some(Script);
     Html => "html", "document", None, None;
     Xml => "xml", "document", None, None;
@@ -97,13 +98,24 @@ registry! {
     Ar => "ar", "archive", None, None;
     Swf => "swf", "document", None, None;
     Lnk => "lnk", "document", None, None;
-    Doc => "doc", "document", Some("cfb-directory-v1"), Some(Compound);
-    Xls => "xls", "document", Some("cfb-directory-v1"), Some(Compound);
-    Ppt => "ppt", "document", Some("cfb-directory-v1"), Some(Compound);
+    Doc => "doc", "document", Some("office-cfb-v2"), Some(Compound);
+    Xls => "xls", "document", Some("office-cfb-v2"), Some(Compound);
+    Ppt => "ppt", "document", Some("office-cfb-v2"), Some(Compound);
     Msi => "msi", "package", Some("cfb-directory-v1"), Some(Compound);
 }
 
 impl FormatId {
+    pub const fn previous_feature_schema(self) -> Option<&'static str> {
+        match self {
+            Self::Elf => Some("elf-v1"),
+            Self::Pdf => Some(crate::SCHEMA_VERSION),
+            Self::Docx => Some("ooxml-package-v1"),
+            Self::Doc | Self::Xls | Self::Ppt => Some("cfb-directory-v1"),
+            Self::Shell => Some("script-text-v1"),
+            _ => None,
+        }
+    }
+
     pub fn is_concrete(self) -> bool {
         !matches!(self, Self::Unknown | Self::Ambiguous | Self::NotEvaluated)
     }
@@ -141,6 +153,16 @@ features! {
         export_count: "count",
         file_backed_section_bytes: "bytes",
         max_section_size: "bytes",
+        machine_id: "ELF e_machine",
+        object_type: "ELF e_type",
+        interpreter_present: "indicator",
+        dynamic_segment_present: "indicator",
+        executable_stack: "indicator",
+        relro_segment_present: "indicator",
+        writable_executable_segment_count: "count",
+        needed_library_count: "count",
+        static_symbol_table_present: "indicator",
+        max_executable_section_entropy_millibits: "millibits per byte",
     }
     ZipFeatures {
         entry_count: "count",
@@ -153,6 +175,11 @@ features! {
         embedded_part_count: "count",
         relationship_part_count: "count",
         external_relationship_count: "count",
+        external_hyperlink_count: "count",
+        external_template_count: "count",
+        external_ole_object_count: "count",
+        external_image_count: "count",
+        external_other_relationship_count: "count",
     }
     CompoundFeatures {
         storage_count: "count",
@@ -162,12 +189,31 @@ features! {
         vba_storage_count: "count",
         embedded_object_storage_count: "count",
         encrypted_package_stream_count: "count",
+        vba_module_candidate_count: "count",
+        vba_dir_stream_count: "count",
+        native_embedding_stream_count: "count",
+        packaged_embedding_stream_count: "count",
+        linked_object_marker_count: "count",
     }
     ScriptFeatures {
         line_count: "count",
         max_line_characters: "characters",
         nonempty_line_count: "count",
         character_count: "characters",
+        network_tool_token_count: "count",
+        shell_launcher_token_count: "count",
+        decoder_token_count: "count",
+        eval_token_count: "count",
+        permission_change_token_count: "count",
+        url_token_count: "count",
+        lexical_token_count: "count",
+    }
+    PdfSignals {
+        open_trigger_javascript_present: "indicator",
+        launch_and_linked_attachment_present: "indicator",
+        script_and_uri_action_present: "indicator",
+        executable_attachment_present: "indicator",
+        unreachable_objects_per_million: "per million",
     }
     ImageFeatures {
         width: "pixels",
@@ -178,15 +224,16 @@ features! {
 }
 
 impl Adapter {
-    pub fn columns(self) -> &'static [(&'static str, &'static str)] {
-        match self {
-            Pdf => &[],
-            Binary => BinaryFeatures::COLUMNS,
-            Zip => ZipFeatures::COLUMNS,
-            Compound => CompoundFeatures::COLUMNS,
-            Script => ScriptFeatures::COLUMNS,
-            Image => ImageFeatures::COLUMNS,
-        }
+    pub fn columns(self, extended: bool) -> &'static [(&'static str, &'static str)] {
+        let (cols, original) = match self {
+            Pdf => (PdfSignals::COLUMNS, 0),
+            Binary => (BinaryFeatures::COLUMNS, 10),
+            Zip => (ZipFeatures::COLUMNS, 10),
+            Compound => (CompoundFeatures::COLUMNS, 7),
+            Script => (ScriptFeatures::COLUMNS, 4),
+            Image => (ImageFeatures::COLUMNS, ImageFeatures::COLUMNS.len()),
+        };
+        if extended { cols } else { &cols[..original] }
     }
 }
 

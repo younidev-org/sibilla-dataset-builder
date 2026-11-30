@@ -114,10 +114,10 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
     } else {
         None
     };
-    let mut external_relationship_count = None;
+    let mut external = None;
     if ooxml && limits.stream_mode == StreamMode::Decoded && !archive.has_duplicate_names() {
         match external_relationships(&mut archive, &relationships, limits.max_decompressed_bytes) {
-            Ok(count) => external_relationship_count = Some(count),
+            Ok(counts) => external = Some(counts),
             Err(error) => {
                 reason.get_or_insert(error);
             }
@@ -133,7 +133,12 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
         macro_part_count: ooxml.then_some(macro_parts),
         embedded_part_count: ooxml.then_some(embedded_parts),
         relationship_part_count: ooxml.then_some(relationships.len() as u64),
-        external_relationship_count,
+        external_relationship_count: external.map(|counts| counts.iter().sum()),
+        external_hyperlink_count: external.map(|counts| counts[0]),
+        external_template_count: external.map(|counts| counts[1]),
+        external_ole_object_count: external.map(|counts| counts[2]),
+        external_image_count: external.map(|counts| counts[3]),
+        external_other_relationship_count: external.map(|counts| counts[4]),
     };
     (
         formats,
@@ -145,8 +150,8 @@ fn external_relationships(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     indexes: &[usize],
     mut remaining: u64,
-) -> Result<u64, &'static str> {
-    let mut count = 0;
+) -> Result<[u64; 5], &'static str> {
+    let mut totals = [0; 5];
     for &index in indexes {
         let metadata = archive
             .by_index_data(index)
@@ -172,15 +177,18 @@ fn external_relationships(
             return Err("relationship_decode_budget_exceeded");
         }
         remaining -= used;
-        count += count_external(&bytes).ok_or("malformed_relationship_xml")?;
+        let counts = count_external(&bytes).ok_or("malformed_relationship_xml")?;
+        for (total, count) in totals.iter_mut().zip(counts) {
+            *total += count;
+        }
     }
-    Ok(count)
+    Ok(totals)
 }
 
-fn count_external(bytes: &[u8]) -> Option<u64> {
+fn count_external(bytes: &[u8]) -> Option<[u64; 5]> {
     const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
     let mut xml = NsReader::from_reader(bytes);
-    let mut count = 0;
+    let mut counts = [0; 5];
     let mut depth = 0;
     let mut root = false;
     loop {
@@ -199,16 +207,28 @@ fn count_external(bytes: &[u8]) -> Option<u64> {
                     }
                     root = true;
                 } else if tag.local_name().as_ref() == "Relationship" {
+                    let mut external = false;
+                    let mut kind = 4;
                     for attr in tag.attributes() {
                         let attr = attr.ok()?;
-                        if attr.key.as_ref() == "TargetMode" {
-                            count += u64::from(
-                                attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                        match attr.key.as_ref() {
+                            "TargetMode" => {
+                                external = attr
+                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
                                     .ok()?
-                                    .as_ref()
-                                    == "External",
-                            );
+                                    == "External"
+                            }
+                            "Type" => {
+                                let value = attr
+                                    .normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                                    .ok()?;
+                                kind = relationship_kind(&value);
+                            }
+                            _ => {}
                         }
+                    }
+                    if external {
+                        counts[kind] += 1;
                     }
                 } else {
                     return None;
@@ -225,9 +245,22 @@ fn count_external(bytes: &[u8]) -> Option<u64> {
                 return None;
             }
             Event::DocType(_) | Event::CData(_) | Event::GeneralRef(_) => return None,
-            Event::Eof => return (root && depth == 0).then_some(count),
+            Event::Eof => return (root && depth == 0).then_some(counts),
             _ => {}
         }
+    }
+}
+
+fn relationship_kind(value: &str) -> usize {
+    let name = value
+        .strip_prefix("http://schemas.openxmlformats.org/officeDocument/2006/relationships/")
+        .or_else(|| value.strip_prefix("http://purl.oclc.org/ooxml/officeDocument/relationships/"));
+    match name {
+        Some("hyperlink") => 0,
+        Some("attachedTemplate") => 1,
+        Some("oleObject") => 2,
+        Some("image") => 3,
+        _ => 4,
     }
 }
 
@@ -246,6 +279,11 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
     let mut vba = 0;
     let mut embedded = 0;
     let mut encrypted = 0;
+    let mut modules = 0;
+    let mut vba_dirs = 0;
+    let mut native_objects = 0;
+    let mut packaged_objects = 0;
+    let mut links = 0;
     for (index, entry) in file.walk().enumerate() {
         if index > MAX_ENTRIES {
             return (
@@ -265,6 +303,26 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
             stream_count += 1;
             stream_bytes = stream_bytes.and_then(|total| total.checked_add(entry.len()));
             max_stream = max_stream.max(entry.len());
+            if entry
+                .path()
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .is_some_and(|name| name.eq_ignore_ascii_case("VBA"))
+            {
+                if name.eq_ignore_ascii_case("dir") {
+                    vba_dirs += 1;
+                } else if !name.eq_ignore_ascii_case("_VBA_PROJECT")
+                    && !name
+                        .get(..6)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("__SRP_"))
+                {
+                    modules += 1;
+                }
+            }
+            native_objects += u64::from(name.eq_ignore_ascii_case("\u{1}Ole10Native"));
+            packaged_objects += u64::from(name.eq_ignore_ascii_case("Package"));
+            links += u64::from(name.eq_ignore_ascii_case("\u{3}LinkInfo"));
+
             if root_child {
                 for &(path, format) in COMPOUND_ROOTS {
                     if name.eq_ignore_ascii_case(path) {
@@ -287,6 +345,11 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
         vba_storage_count: Some(vba),
         embedded_object_storage_count: Some(embedded),
         encrypted_package_stream_count: Some(encrypted),
+        vba_module_candidate_count: Some(modules),
+        vba_dir_stream_count: Some(vba_dirs),
+        native_embedding_stream_count: Some(native_objects),
+        packaged_embedding_stream_count: Some(packaged_objects),
+        linked_object_marker_count: Some(links),
     };
     let reason = if encrypted > 0 {
         Some("encrypted_compound_package")
@@ -318,6 +381,37 @@ mod tests {
     use sibilla_b_schema::Status;
     use std::io::Write;
     use zip::write::SimpleFileOptions;
+
+    #[test]
+    fn external_relationship_types_are_counted_separately() {
+        let xml = br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+            <Relationship TargetMode="External" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate"/>
+            <Relationship TargetMode="External" Type="http://purl.oclc.org/ooxml/officeDocument/relationships/hyperlink"/>
+            <Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/oleObject"/>
+            <Relationship TargetMode="External" Type="https://example.org/attachedTemplate"/>
+        </Relationships>"#;
+        assert_eq!(count_external(xml), Some([1, 1, 0, 0, 1]));
+    }
+
+    #[test]
+    fn compound_counts_vba_stream_candidates_without_including_metadata() {
+        let mut file = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        file.create_storage("/VBA").unwrap();
+        for stream in [
+            "/VBA/dir",
+            "/VBA/_VBA_PROJECT",
+            "/VBA/__SRP_0",
+            "/VBA/Module1",
+        ] {
+            file.create_stream(stream).unwrap();
+        }
+        let (_, parsed) = compound(&file.into_inner().into_inner());
+        let Some(Measurements::CompoundFeatures(features)) = parsed.measurements else {
+            panic!("missing compound data");
+        };
+        assert_eq!(features.vba_dir_stream_count, Some(1));
+        assert_eq!(features.vba_module_candidate_count, Some(1));
+    }
 
     #[test]
     fn ooxml_relationships_preserve_policy_distinctions_and_budget() {

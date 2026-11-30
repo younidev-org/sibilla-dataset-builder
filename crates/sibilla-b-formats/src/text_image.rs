@@ -5,7 +5,7 @@ use crate::Parsed;
 use sibilla_b_schema::mixed::{FormatId, ImageFeatures, Measurements, ScriptFeatures};
 use std::io::Cursor;
 
-pub(crate) fn script(bytes: &[u8]) -> Parsed {
+pub(crate) fn script(format: FormatId, bytes: &[u8]) -> Parsed {
     let (encoding, offset) =
         encoding_rs::Encoding::for_bom(bytes).unwrap_or((encoding_rs::UTF_8, 0));
     let Some(text) = encoding.decode_without_bom_handling_and_without_replacement(&bytes[offset..])
@@ -18,22 +18,60 @@ pub(crate) fn script(bytes: &[u8]) -> Parsed {
     {
         return Parsed::unavailable("unsupported_text_encoding");
     }
-    Parsed::measured(
-        Measurements::ScriptFeatures(ScriptFeatures {
-            line_count: Some(text.lines().count() as u64),
-            max_line_characters: Some(
-                text.lines()
-                    .map(|line| line.chars().count())
-                    .max()
-                    .unwrap_or(0) as u64,
-            ),
-            nonempty_line_count: Some(
-                text.lines().filter(|line| !line.trim().is_empty()).count() as u64
-            ),
-            character_count: Some(text.chars().count() as u64),
-        }),
-        None,
-    )
+    let mut features = ScriptFeatures {
+        line_count: Some(text.lines().count() as u64),
+        max_line_characters: Some(
+            text.lines()
+                .map(|line| line.chars().count())
+                .max()
+                .unwrap_or(0) as u64,
+        ),
+        nonempty_line_count: Some(
+            text.lines().filter(|line| !line.trim().is_empty()).count() as u64
+        ),
+        character_count: Some(text.chars().count() as u64),
+        ..Default::default()
+    };
+    let reason = if format == FormatId::Shell && !shell_tokens(&text, &mut features) {
+        Some("shell_lexing_incomplete")
+    } else {
+        None
+    };
+    Parsed::measured(Measurements::ScriptFeatures(features), reason)
+}
+
+/// Count lexical candidates. A token can be an argument even when it looks like a command.
+fn shell_tokens(text: &str, features: &mut ScriptFeatures) -> bool {
+    let mut lexer = shlex::Shlex::new(text);
+    let mut counts = [0_u64; 7];
+    for token in &mut lexer {
+        counts[6] += 1;
+        let token = token.trim_matches(|ch| matches!(ch, ';' | '|' | '&' | '(' | ')'));
+        let name = token.rsplit('/').next().unwrap_or(token);
+        if token.starts_with("http://") || token.starts_with("https://") {
+            counts[5] += 1;
+        } else {
+            match name {
+                "curl" | "wget" | "ftp" | "scp" | "tftp" | "nc" | "socat" => counts[0] += 1,
+                "sh" | "bash" | "dash" | "zsh" | "ash" => counts[1] += 1,
+                "base64" | "xxd" | "openssl" => counts[2] += 1,
+                "eval" => counts[3] += 1,
+                "chmod" | "chown" | "chgrp" => counts[4] += 1,
+                _ => {}
+            }
+        }
+    }
+    if lexer.had_error {
+        return false;
+    }
+    features.network_tool_token_count = Some(counts[0]);
+    features.shell_launcher_token_count = Some(counts[1]);
+    features.decoder_token_count = Some(counts[2]);
+    features.eval_token_count = Some(counts[3]);
+    features.permission_change_token_count = Some(counts[4]);
+    features.url_token_count = Some(counts[5]);
+    features.lexical_token_count = Some(counts[6]);
+    true
 }
 
 pub(crate) fn image(format: FormatId, bytes: &[u8]) -> Parsed {
@@ -81,5 +119,30 @@ pub(crate) fn image(format: FormatId, bytes: &[u8]) -> Parsed {
             Parsed::measured(Measurements::ImageFeatures(features), reason)
         }
         None => Parsed::unavailable("malformed_structure"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shell_lexical_observations_distinguish_comments_and_errors() {
+        let parsed = script(
+            FormatId::Shell,
+            b"# wget\n/usr/bin/curl 'https://example.org'\necho ok\n",
+        );
+        let Some(Measurements::ScriptFeatures(features)) = parsed.measurements else {
+            panic!("missing shell data");
+        };
+        assert_eq!(features.network_tool_token_count, Some(1));
+        assert_eq!(features.url_token_count, Some(1));
+        let parsed = script(FormatId::Shell, b"echo 'unterminated");
+        assert_eq!(parsed.reason, Some("shell_lexing_incomplete"));
+        let Some(Measurements::ScriptFeatures(features)) = parsed.measurements else {
+            panic!("missing partial shell data");
+        };
+        assert_eq!(features.line_count, Some(1));
+        assert_eq!(features.lexical_token_count, None);
     }
 }

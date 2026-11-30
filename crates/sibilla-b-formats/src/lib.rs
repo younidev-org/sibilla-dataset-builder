@@ -4,6 +4,7 @@
 //! Static format routing and parser adapters. Called inside a restricted worker.
 mod binary;
 mod containers;
+mod pdf;
 mod text_image;
 
 use sibilla_b_schema::{
@@ -117,6 +118,7 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
             Some(_) => Some("features"),
             None => None,
         };
+        let measurements = output.format_features.as_ref().and_then(pdf::signals);
         return Observation {
             resolution,
             status: if output.common_features.is_some() && output.status == Status::Rejected {
@@ -128,7 +130,7 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
             reason: output.error_code,
             common: output.common_features,
             pdf: output.format_features.map(Box::new),
-            measurements: None,
+            measurements,
         };
     }
     let result = match format.adapter() {
@@ -142,7 +144,7 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
             }
             None => Parsed::unavailable("format_signature_missing"),
         },
-        Some(Adapter::Script) => text_image::script(bytes),
+        Some(Adapter::Script) => text_image::script(format, bytes),
         Some(Adapter::Image) => text_image::image(format, bytes),
         Some(Adapter::Pdf) => unreachable!("PDF handled above"),
         None => Parsed::unavailable(match format {

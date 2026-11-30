@@ -58,14 +58,22 @@ The default mixed policy is structural. `--stream-mode decoded` enables optional
 
 | Dedicated views | Library | Measurements |
 | --- | --- | --- |
-| PDF | lopdf and the existing PDF adapter | Existing `pdf-v5` structure and active-content observations |
-| PE, ELF, Mach-O | object | Bitness, sections, segments, symbols, and import/export records as exposed by the parser. Universal Mach-O currently reports architecture count and a partial outcome. |
-| DOCX, XLSX, PPTX | zip and quick-xml | Package entries, declared sizes, macro and embedded part names, relationship part counts, and optional external relationship counts |
-| CFB, DOC, XLS, PPT, MSI | cfb | Stream and storage inventory, declared sizes, and VBA, embedded-object, and encrypted-package markers |
+| PDF | lopdf and the existing PDF adapter | `pdf-static-v6` adds trigger indicators, observable co-occurrences, and an unreachable-object ratio to the PDF structure measurements |
+| ELF | object | `elf-v2` adds CPU/ELF type, interpreter and dynamic segment flags, executable stack and writable-executable segment indicators, dependency count, symbol table presence, and maximum executable-section entropy |
+| PE, Mach-O | object | Bitness, sections, segments, symbols, and import/export counts. Universal Mach-O reports architecture count and a partial outcome. |
+| DOCX | zip and quick-xml | `docx-package-v2` counts external hyperlinks, templates, OLE objects, images, and other external relationships separately in decoded mode |
+| XLSX, PPTX | zip and quick-xml | Package entries, declared sizes, macro and embedded part names, relationship part counts, and optional external relationship counts |
+| DOC, XLS, PPT | cfb | `office-cfb-v2` adds VBA module candidates, VBA directory streams, and named native, packaged, and link stream markers to the compound-file inventory |
+| CFB, MSI | cfb | Stream and storage inventory, declared sizes, and VBA, embedded-object, and encrypted-package markers |
 | ZIP, JAR, APK | zip | Entry, directory, encryption, and declared size aggregates |
-| JavaScript, PowerShell, Python, shell, batch | encoding_rs | UTF-8 or BOM-marked UTF-16 text measurements for catalog-routed scripts |
+| Shell | encoding_rs and shlex | `shell-static-v2` adds lexical counts for network tools, shell launchers, decoders, evaluation, permission changes, and URL tokens |
+| JavaScript, PowerShell, Python, batch | encoding_rs | UTF-8 or BOM-marked UTF-16 text measurements for catalog-routed scripts |
 | PNG, JPEG | png and jpeg-decoder | Image header dimensions, components, and available bit depth |
 | Other and unresolved formats | infer and shared byte extractor | Shared size, byte ratios, histogram, and entropy |
+
+PDF co-occurrence indicators describe evidence in the same document. They do not establish a connection between the events. Executable attachment type indicators require decoded mode. An ELF without a GNU stack declaration has an unknown executable-stack value. VBA counts use stream names as candidates. They do not analyze VBA bodies, inspect internal PowerPoint macro records, or detect Excel 4.0 macro sheets. Shell counts describe words, including potential arguments, with unknown values when lexing fails.
+
+The new extraction schemas are published under the `sibilla-base-v3` contract. Earlier mixed base packages remain readable by `dataset assemble`. Re-extract a cohort to use the new fields consistently across its splits.
 
 ## Read the base package
 
