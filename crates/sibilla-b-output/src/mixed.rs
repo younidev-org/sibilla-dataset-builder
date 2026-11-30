@@ -69,6 +69,12 @@ impl View {
         let current = format.and_then(FormatId::schema).unwrap_or(COMMON_SCHEMA);
         let schema_id = if schema == current {
             current
+        } else if format == Some(FormatId::Docx) && schema == "docx-package-v2" {
+            "docx-package-v2"
+        } else if matches!(format, Some(FormatId::Doc | FormatId::Xls | FormatId::Ppt))
+            && schema == "office-cfb-v2"
+        {
+            "office-cfb-v2"
         } else {
             format
                 .and_then(FormatId::previous_feature_schema)
@@ -109,12 +115,26 @@ impl View {
         if let Some((format, adapter)) =
             format.and_then(|f| f.adapter().map(|adapter| (f, adapter)))
         {
-            let extended =
-                format.previous_feature_schema().is_some() && Some(schema_id) == format.schema();
+            let extended = format.previous_feature_schema().is_some()
+                && Some(schema_id) == format.schema()
+                || matches!(schema_id, "docx-package-v2" | "office-cfb-v2");
             for &(name, unit) in adapter.columns(extended) {
                 if adapter == Adapter::Zip
                     && is_ooxml_field(name)
                     && !matches!(format, FormatId::Docx | FormatId::Xlsx | FormatId::Pptx)
+                {
+                    continue;
+                }
+                let macro_feature = matches!(
+                    name,
+                    "vba_present"
+                        | "vba_source_module_count"
+                        | "vba_auto_entry_token_count"
+                        | "vba_launch_token_count"
+                        | "vba_url_token_count"
+                ) || name.starts_with("xlm_");
+                if macro_feature && Some(schema_id) != format.schema()
+                    || name.starts_with("xlm_") && format != FormatId::Xls
                 {
                     continue;
                 }
@@ -126,7 +146,8 @@ impl View {
                         unit: unit.into(),
                         data_type: DataType::Int64.to_string(),
                         applicable: !(name.starts_with("external_")
-                            || name == "executable_attachment_present")
+                            || name == "executable_attachment_present"
+                            || macro_feature)
                             || limits.stream_mode == StreamMode::Decoded,
                     },
                     name.into(),

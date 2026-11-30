@@ -61,9 +61,9 @@ The default mixed policy is structural. `--stream-mode decoded` enables optional
 | PDF | lopdf and the existing PDF adapter | `pdf-static-v6` adds trigger indicators, observable co-occurrences, and an unreachable-object ratio to the PDF structure measurements |
 | ELF | object | `elf-v2` adds CPU/ELF type, interpreter and dynamic segment flags, executable stack and writable-executable segment indicators, dependency count, symbol table presence, and maximum executable-section entropy |
 | PE, Mach-O | object | Bitness, sections, segments, symbols, and import/export counts. Universal Mach-O reports architecture count and a partial outcome. |
-| DOCX | zip and quick-xml | `docx-package-v2` counts external hyperlinks, templates, OLE objects, images, and other external relationships separately in decoded mode |
+| DOCX | zip and quick-xml | `docx-macros-v3` counts external hyperlinks, templates, OLE objects, images, and other external relationships separately in decoded mode |
 | XLSX, PPTX | zip and quick-xml | Package entries, declared sizes, macro and embedded part names, relationship part counts, and optional external relationship counts |
-| DOC, XLS, PPT | cfb | `office-cfb-v2` adds VBA module candidates, VBA directory streams, and named native, packaged, and link stream markers to the compound-file inventory |
+| DOC, XLS, PPT | cfb | `office-cfb-macros-v3` adds VBA module candidates, VBA directory streams, and named native, packaged, and link stream markers to the compound-file inventory |
 | CFB, MSI | cfb | Stream and storage inventory, declared sizes, and VBA, embedded-object, and encrypted-package markers |
 | ZIP, JAR, APK | zip | Entry, directory, encryption, and declared size aggregates |
 | Shell | encoding_rs and shlex | `shell-static-v2` adds lexical counts for network tools, shell launchers, decoders, evaluation, permission changes, and URL tokens |
@@ -71,9 +71,28 @@ The default mixed policy is structural. `--stream-mode decoded` enables optional
 | PNG, JPEG | png and jpeg-decoder | Image header dimensions, components, and available bit depth |
 | Other and unresolved formats | infer and shared byte extractor | Shared size, byte ratios, histogram, and entropy |
 
-PDF co-occurrence indicators describe evidence in the same document. They do not establish a connection between the events. Executable attachment type indicators require decoded mode. An ELF without a GNU stack declaration has an unknown executable-stack value. VBA counts use stream names as candidates. They do not analyze VBA bodies, inspect internal PowerPoint macro records, or detect Excel 4.0 macro sheets. Shell counts describe words, including potential arguments, with unknown values when lexing fails.
+PDF co-occurrence indicators describe evidence in the same document. They do not establish a connection between the events. Executable attachment type indicators require decoded mode. An ELF without a GNU stack declaration has an unknown executable-stack value. VBA container markers count candidate stream names. Decoded mode adds the source and workbook measurements described below. Shell counts describe words, including potential arguments, with unknown values when lexing fails.
 
 The new extraction schemas are published under the `sibilla-base-v3` contract. Earlier mixed base packages remain readable by `dataset assemble`. Re-extract a cohort to use the new fields consistently across its splits.
+
+## Office macro coverage and encoded content
+
+In decoded mode, DOC, XLS, PPT, and DOCX can expose VBA projects. The extractor reads identified VBA directory records and decompresses the referenced module source. It reports the number of decoded modules and lexical counts of auto-entry names, launch-related names, and HTTP(S) prefixes. Token counts can include comments, literals, and declarations. The XLS adapter also reads BIFF8 workbook records to count declared Excel 4.0 macro sheets and their formula records. VBA and XLM presence are independent observations.
+
+| Result | Meaning |
+| --- | --- |
+| Presence `1` | The extractor observed project or macro-sheet evidence in the supported scope |
+| Presence `0` | The applicable search completed and found no such evidence within that scope |
+| Presence null | Structural profile, unsupported representation, failed read, or insufficient evidence |
+| Count null with presence `1` | The project was identified but its source measurements could not be completed |
+
+Macro work has an 8 MiB ceiling per analysis and respects smaller configured budgets. Collector limits, malformed or encrypted content, and unsupported records can yield partial observations. PowerPoint coverage is limited to exposed VBA compound-file streams. VBA inside PowerPoint records, compiled VBA p-code, and macros inside arbitrary nested attachments require separate analysis. Older non-BIFF8 XLS workbooks have unknown XLM availability.
+
+### Obfuscated files
+
+Sibilla B decodes supported storage encodings and compression formats. For example, decoded PDF mode can unpack supported streams and decoded Office mode can decompress VBA text. It extracts evidence visible in those bytes and preserves the file's structural measurements when deeper reading fails.
+
+Sibilla B treats code and formulas as data. Runtime string construction, computed command names, encrypted payloads, and VBA or XLM behavior that requires execution can remain invisible to static token counts. Shell measurements are lexical. An observed zero is meaningful only for the field's stated scope, and a parsing failure does not establish obfuscation or benignness. Keep partial and unavailable counts visible when auditing a dataset.
 
 ## Read the base package
 

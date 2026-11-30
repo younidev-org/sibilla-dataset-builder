@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 younidev-org.
 
-use crate::Parsed;
+use crate::{Parsed, office_macros};
 use quick_xml::{events::Event, name::ResolveResult, reader::NsReader};
 use sibilla_b_schema::{
     Limits, StreamMode,
     mixed::{CompoundFeatures, FormatId, Measurements, ZipFeatures},
 };
 use std::io::{Cursor, Read};
+use std::path::PathBuf;
 use zip::ZipArchive;
 
 const MAX_ENTRIES: usize = 100_000;
@@ -67,7 +68,7 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
     let mut compressed_bytes = Some(0_u64);
     let mut uncompressed_bytes = Some(0_u64);
     let mut max_member_size = 0;
-    let mut macro_parts = 0;
+    let mut macro_parts = Vec::new();
     let mut embedded_parts = 0;
     let mut relationships = Vec::new();
     for index in 0..archive.len() {
@@ -85,11 +86,13 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
         }
         let name = entry.name_raw();
         if ooxml {
-            macro_parts += u64::from(
-                name.rsplit(|b| *b == b'/')
-                    .next()
-                    .is_some_and(|last| last.eq_ignore_ascii_case(b"vbaProject.bin")),
-            );
+            if name
+                .rsplit(|b| *b == b'/')
+                .next()
+                .is_some_and(|last| last.eq_ignore_ascii_case(b"vbaProject.bin"))
+            {
+                macro_parts.push(index);
+            }
             embedded_parts += u64::from(
                 name.starts_with(b"word/embeddings/")
                     || name.starts_with(b"xl/embeddings/")
@@ -123,6 +126,26 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
             }
         };
     }
+    let mut presence = None;
+    let mut vba = None;
+    if formats.contains(&FormatId::Docx)
+        && limits.stream_mode == StreamMode::Decoded
+        && !archive.has_duplicate_names()
+    {
+        let limit = macro_limit(limits);
+        if macro_parts.is_empty() {
+            presence = Some(0);
+            vba = Some([0; 4]);
+        } else if let [index] = macro_parts.as_slice() {
+            if let Some(source) = read_vba_part(&mut archive, *index, limit) {
+                presence = Some(1);
+                vba = source;
+            }
+        }
+        if vba.is_none() {
+            reason.get_or_insert("vba_source_analysis_incomplete");
+        }
+    }
     let features = ZipFeatures {
         entry_count: Some(archive.len() as u64),
         directory_count: Some(directory_count),
@@ -130,7 +153,7 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
         declared_compressed_bytes: compressed_bytes.filter(|size| *size <= i64::MAX as u64),
         declared_uncompressed_bytes: uncompressed_bytes.filter(|size| *size <= i64::MAX as u64),
         max_declared_member_size: Some(max_member_size).filter(|size| *size <= i64::MAX as u64),
-        macro_part_count: ooxml.then_some(macro_parts),
+        macro_part_count: ooxml.then_some(macro_parts.len() as u64),
         embedded_part_count: ooxml.then_some(embedded_parts),
         relationship_part_count: ooxml.then_some(relationships.len() as u64),
         external_relationship_count: external.map(|counts| counts.iter().sum()),
@@ -139,11 +162,46 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
         external_ole_object_count: external.map(|counts| counts[2]),
         external_image_count: external.map(|counts| counts[3]),
         external_other_relationship_count: external.map(|counts| counts[4]),
+        vba_present: presence,
+        vba_source_module_count: vba.map(|c| c[0]),
+        vba_auto_entry_token_count: vba.map(|c| c[1]),
+        vba_launch_token_count: vba.map(|c| c[2]),
+        vba_url_token_count: vba.map(|c| c[3]),
     };
     (
         formats,
         Parsed::measured(Measurements::ZipFeatures(features), reason),
     )
+}
+
+/// Clamp macro decoding to both the extraction profile and the dedicated ceiling.
+fn macro_limit(limits: Limits) -> usize {
+    limits
+        .max_decompressed_bytes
+        .min(office_macros::LIMIT as u64) as usize
+}
+
+/// Read one declared OOXML VBA project, retaining presence when only body analysis fails.
+fn read_vba_part(
+    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    index: usize,
+    limit: usize,
+) -> Option<Option<[u64; 4]>> {
+    let part = archive.by_index(index).ok()?;
+    if part.size() > limit as u64 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    part.take(limit as u64 + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > limit {
+        return None;
+    }
+    let mut project = cfb::CompoundFile::open(Cursor::new(bytes)).ok()?;
+    let dir = PathBuf::from("/VBA/dir");
+    if !project.is_stream(&dir) {
+        return None;
+    }
+    Some(office_macros::vba(&mut project, &[dir], limit))
 }
 
 fn external_relationships(
@@ -264,8 +322,8 @@ fn relationship_kind(value: &str) -> usize {
     }
 }
 
-pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
-    let Ok(file) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
+pub(crate) fn compound(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
+    let Ok(mut file) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
         return (
             vec![FormatId::Cfb],
             Parsed::unavailable("malformed_structure"),
@@ -280,7 +338,7 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
     let mut embedded = 0;
     let mut encrypted = 0;
     let mut modules = 0;
-    let mut vba_dirs = 0;
+    let mut vba_dirs = Vec::new();
     let mut native_objects = 0;
     let mut packaged_objects = 0;
     let mut links = 0;
@@ -310,7 +368,7 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
                 .is_some_and(|name| name.eq_ignore_ascii_case("VBA"))
             {
                 if name.eq_ignore_ascii_case("dir") {
-                    vba_dirs += 1;
+                    vba_dirs.push(entry.path().to_path_buf());
                 } else if !name.eq_ignore_ascii_case("_VBA_PROJECT")
                     && !name
                         .get(..6)
@@ -337,6 +395,38 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
             embedded += u64::from(name.eq_ignore_ascii_case("ObjectPool"));
         }
     }
+    let mut presence = None;
+    let mut vba_source = None;
+    let mut xlm = None;
+    let mut macro_reason = None;
+    if limits.stream_mode == StreamMode::Decoded && encrypted == 0 {
+        let limit = macro_limit(limits);
+        if vba_dirs.is_empty() {
+            if vba == 0
+                && formats
+                    .iter()
+                    .any(|f| matches!(f, FormatId::Doc | FormatId::Xls))
+                && !formats.contains(&FormatId::Ppt)
+            {
+                presence = Some(0);
+                vba_source = Some([0; 4]);
+            } else if vba > 0 {
+                macro_reason = Some("vba_source_analysis_incomplete");
+            }
+        } else {
+            presence = Some(1);
+            vba_source = office_macros::vba(&mut file, &vba_dirs, limit);
+            if vba_source.is_none() {
+                macro_reason = Some("vba_source_analysis_incomplete");
+            }
+        }
+        if formats.contains(&FormatId::Xls) {
+            xlm = office_macros::xlm(&mut file, limit);
+            if xlm.is_none() && macro_reason.is_none() {
+                macro_reason = Some("xlm_analysis_incomplete");
+            }
+        }
+    }
     let features = CompoundFeatures {
         storage_count: Some(storage_count),
         stream_count: Some(stream_count),
@@ -346,10 +436,18 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
         embedded_object_storage_count: Some(embedded),
         encrypted_package_stream_count: Some(encrypted),
         vba_module_candidate_count: Some(modules),
-        vba_dir_stream_count: Some(vba_dirs),
+        vba_dir_stream_count: Some(vba_dirs.len() as u64),
         native_embedding_stream_count: Some(native_objects),
         packaged_embedding_stream_count: Some(packaged_objects),
         linked_object_marker_count: Some(links),
+        vba_present: presence,
+        vba_source_module_count: vba_source.map(|c| c[0]),
+        vba_auto_entry_token_count: vba_source.map(|c| c[1]),
+        vba_launch_token_count: vba_source.map(|c| c[2]),
+        vba_url_token_count: vba_source.map(|c| c[3]),
+        xlm_present: xlm.map(|(sheets, _)| u64::from(sheets > 0)),
+        xlm_macro_sheet_count: xlm.map(|(sheets, _)| sheets),
+        xlm_formula_record_count: xlm.map(|(_, formulas)| formulas),
     };
     let reason = if encrypted > 0 {
         Some("encrypted_compound_package")
@@ -362,7 +460,10 @@ pub(crate) fn compound(bytes: &[u8]) -> (Vec<FormatId>, Parsed) {
     };
     (
         formats_or_compound(formats),
-        Parsed::measured(Measurements::CompoundFeatures(features), reason),
+        Parsed::measured(
+            Measurements::CompoundFeatures(features),
+            reason.or(macro_reason),
+        ),
     )
 }
 
@@ -405,7 +506,7 @@ mod tests {
         ] {
             file.create_stream(stream).unwrap();
         }
-        let (_, parsed) = compound(&file.into_inner().into_inner());
+        let (_, parsed) = compound(&file.into_inner().into_inner(), Limits::default());
         let Some(Measurements::CompoundFeatures(features)) = parsed.measurements else {
             panic!("missing compound data");
         };

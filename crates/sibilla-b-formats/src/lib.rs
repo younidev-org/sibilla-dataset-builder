@@ -4,6 +4,7 @@
 //! Static format routing and parser adapters. Called inside a restricted worker.
 mod binary;
 mod containers;
+mod office_macros;
 mod pdf;
 mod text_image;
 
@@ -62,7 +63,7 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
         evidence.push("zip_header_or_directory".into());
         container = Some(result);
     } else if containers::is_compound(bytes) {
-        let (formats, result) = containers::compound(bytes);
+        let (formats, result) = containers::compound(bytes, limits);
         local.retain(|f| !matches!(f.adapter(), Some(Adapter::Compound)));
         local.extend(formats);
         evidence.push("cfb_header_or_directory".into());

@@ -61,7 +61,7 @@ registry! {
     Pdf => "pdf", "document", Some("pdf-static-v6"), Some(Pdf);
     Rtf => "rtf", "document", None, None;
     Cfb => "cfb", "document", Some("cfb-directory-v1"), Some(Compound);
-    Docx => "docx", "document", Some("docx-package-v2"), Some(Zip);
+    Docx => "docx", "document", Some("docx-macros-v3"), Some(Zip);
     Xlsx => "xlsx", "document", Some("ooxml-package-v1"), Some(Zip);
     Pptx => "pptx", "document", Some("ooxml-package-v1"), Some(Zip);
     Javascript => "javascript", "script", Some("script-text-v1"), Some(Script);
@@ -98,9 +98,9 @@ registry! {
     Ar => "ar", "archive", None, None;
     Swf => "swf", "document", None, None;
     Lnk => "lnk", "document", None, None;
-    Doc => "doc", "document", Some("office-cfb-v2"), Some(Compound);
-    Xls => "xls", "document", Some("office-cfb-v2"), Some(Compound);
-    Ppt => "ppt", "document", Some("office-cfb-v2"), Some(Compound);
+    Doc => "doc", "document", Some("office-cfb-macros-v3"), Some(Compound);
+    Xls => "xls", "document", Some("office-cfb-macros-v3"), Some(Compound);
+    Ppt => "ppt", "document", Some("office-cfb-macros-v3"), Some(Compound);
     Msi => "msi", "package", Some("cfb-directory-v1"), Some(Compound);
 }
 
@@ -180,6 +180,11 @@ features! {
         external_ole_object_count: "count",
         external_image_count: "count",
         external_other_relationship_count: "count",
+        vba_present: "indicator",
+        vba_source_module_count: "count",
+        vba_auto_entry_token_count: "count",
+        vba_launch_token_count: "count",
+        vba_url_token_count: "count",
     }
     CompoundFeatures {
         storage_count: "count",
@@ -194,6 +199,14 @@ features! {
         native_embedding_stream_count: "count",
         packaged_embedding_stream_count: "count",
         linked_object_marker_count: "count",
+        vba_present: "indicator",
+        vba_source_module_count: "count",
+        vba_auto_entry_token_count: "count",
+        vba_launch_token_count: "count",
+        vba_url_token_count: "count",
+        xlm_present: "indicator",
+        xlm_macro_sheet_count: "count",
+        xlm_formula_record_count: "count",
     }
     ScriptFeatures {
         line_count: "count",
