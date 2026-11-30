@@ -6,9 +6,9 @@ static STOP: AtomicBool = AtomicBool::new(false);
 #[derive(Debug)]
 pub struct Interrupted;
 impl std::fmt::Display for Interrupted {
-    /// Describe graceful interruption after committed checkpoints are safe.
+    /// Describe a graceful interruption.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "interrupted; committed checkpoints are preserved")
+        write!(f, "interrupted")
     }
 }
 impl std::error::Error for Interrupted {}
@@ -16,7 +16,7 @@ impl std::error::Error for Interrupted {}
 extern "C" fn handle(_: libc::c_int) {
     STOP.store(true, Ordering::Relaxed);
 }
-/// Install Ctrl+C handling in the coordinator after the checkpoint exists.
+/// Install Ctrl+C handling in the coordinator.
 pub fn install() -> anyhow::Result<()> {
     if unsafe { libc::signal(libc::SIGINT, handle as *const () as libc::sighandler_t) }
         == libc::SIG_ERR
@@ -65,8 +65,14 @@ pub fn resume_command() -> String {
     args.join(" ")
 }
 
-/// Stop at a record boundary and print a usable resume command without publishing partial output.
+/// Stop a staged operation at a record boundary.
 pub fn check() -> anyhow::Result<()> {
+    anyhow::ensure!(!requested(), Interrupted);
+    Ok(())
+}
+
+/// Stop a checkpointed run and print a command that resumes it.
+pub fn check_checkpointed() -> anyhow::Result<()> {
     if requested() {
         eprintln!(
             "Committed checkpoints are preserved. Resume from the same directory:\n{}",

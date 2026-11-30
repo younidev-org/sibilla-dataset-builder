@@ -56,6 +56,10 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
         local.push(FormatId::Pdf);
         evidence.push("pdf_header".into());
     }
+    if text_image::has_shell_shebang(bytes) {
+        local.push(FormatId::Shell);
+        evidence.push("shell_shebang".into());
+    }
     let mut container = None;
     if containers::is_zip(bytes) {
         let (formats, result) = containers::zip(bytes, limits);
@@ -73,39 +77,10 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
     local.sort_unstable();
     local.dedup();
 
-    let mut candidates = local.clone();
-    for &hint in catalog {
-        if hint.is_concrete()
-            && !matches!(hint, FormatId::Zip if local.iter().any(|f| f.adapter() == Some(Adapter::Zip)))
-            && !matches!(hint, FormatId::Cfb if local.iter().any(|f| f.adapter() == Some(Adapter::Compound)))
-        {
-            candidates.push(hint);
-        }
-    }
-    // Generic container signatures describe the envelope when the catalog records its subtype.
-    if candidates
-        .iter()
-        .any(|f| *f != FormatId::Zip && f.adapter() == Some(Adapter::Zip))
-    {
-        candidates.retain(|f| *f != FormatId::Zip);
-    }
-    if candidates
-        .iter()
-        .any(|f| *f != FormatId::Cfb && f.adapter() == Some(Adapter::Compound))
-    {
-        candidates.retain(|f| *f != FormatId::Cfb);
-    }
-    candidates.sort_unstable();
-    candidates.dedup();
+    let format = resolve_format(&local, catalog);
     if catalog.iter().any(|f| *f != FormatId::NotEvaluated) {
         evidence.push("catalog_detection".into());
     }
-    let format = match candidates.as_slice() {
-        _ if catalog.contains(&FormatId::Ambiguous) => FormatId::Ambiguous,
-        [only] => *only,
-        [] => FormatId::Unknown,
-        _ => FormatId::Ambiguous,
-    };
     let resolution = Resolution {
         format,
         local_candidates: local,
@@ -175,6 +150,37 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
         common: Some(sibilla_b_common_features::extract(bytes)),
         pdf: None,
         measurements: result.measurements,
+    }
+}
+
+/// Resolve one concrete format, treating generic container signatures as envelope evidence.
+fn resolve_format(local: &[FormatId], catalog: &[FormatId]) -> FormatId {
+    if catalog.contains(&FormatId::Ambiguous) {
+        return FormatId::Ambiguous;
+    }
+    let mut candidates: Vec<_> = local
+        .iter()
+        .chain(catalog)
+        .copied()
+        .filter(|format| format.is_concrete())
+        .collect();
+    for (envelope, adapter) in [
+        (FormatId::Zip, Adapter::Zip),
+        (FormatId::Cfb, Adapter::Compound),
+    ] {
+        if candidates
+            .iter()
+            .any(|format| *format != envelope && format.adapter() == Some(adapter))
+        {
+            candidates.retain(|format| *format != envelope);
+        }
+    }
+    candidates.sort_unstable();
+    candidates.dedup();
+    match candidates.as_slice() {
+        [format] => *format,
+        [] => FormatId::Unknown,
+        _ => FormatId::Ambiguous,
     }
 }
 

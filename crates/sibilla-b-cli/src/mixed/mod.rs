@@ -6,7 +6,7 @@ mod catalog;
 mod worker;
 use anyhow::{Context, Result, ensure};
 use catalog::Request;
-use clap::Args;
+use clap::{ArgGroup, Args};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sibilla_b_output::{
@@ -30,20 +30,21 @@ pub(crate) use worker::worker;
 const MIB: u64 = 1024 * 1024;
 
 #[derive(Args)]
+#[command(group(ArgGroup::new("source").required(true).args([
+    "files", "requests", "bfsort_query", "bfsort_sqlite"
+])))]
 pub struct ExtractArgs {
+    /// Read one regular file or recursively scan a directory
+    #[arg(long, requires = "label")]
+    files: Option<PathBuf>,
     /// JSONL requests with one record per SHA-256
-    #[arg(
-        short = 'i',
-        long,
-        required_unless_present_any = ["bfsort_query", "bfsort_sqlite"],
-        conflicts_with_all = ["bfsort_query", "bfsort_sqlite"]
-    )]
+    #[arg(short = 'i', long, requires = "root")]
     requests: Option<PathBuf>,
     /// Frozen output of BFsort query --json with occurrence rows
-    #[arg(long)]
+    #[arg(long, requires = "root")]
     bfsort_query: Option<PathBuf>,
     /// Combined BFsort SQLite catalog for the seven corpus formats
-    #[arg(long, conflicts_with = "bfsort_query")]
+    #[arg(long, requires = "root")]
     bfsort_sqlite: Option<PathBuf>,
     /// Optional file containing the authorized password for the BFsort ZIP exports
     #[arg(long, requires = "bfsort_sqlite")]
@@ -55,9 +56,9 @@ pub struct ExtractArgs {
     #[arg(long)]
     clamav_results: Option<PathBuf>,
     /// Root containing loose files, BFsort objects, or YEAR-malware-export directories
-    #[arg(long)]
-    root: PathBuf,
-    /// Caller-supplied class for the BFsort catalog
+    #[arg(long, conflicts_with = "files")]
+    root: Option<PathBuf>,
+    /// Caller-supplied class for loose files or the BFsort catalog
     #[arg(long = "type", value_enum, conflicts_with = "requests")]
     label: Option<crate::Label>,
     /// New output directory
@@ -122,7 +123,7 @@ impl Policy {
 
 #[derive(Args)]
 pub struct AssembleArgs {
-    /// Base package produced by extract mixed
+    /// Base package produced by extract corpus
     #[arg(short, long)]
     base: PathBuf,
     /// Frozen JSONL assignments with sample_id, split and optional component_id
@@ -184,7 +185,7 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
             json!({"format_id": format, "family": format.family(), "feature_schema_id": format.schema(),
                 "view_id": if format.adapter().is_some() { format.id() } else { "common" }})
         ).collect();
-        json!({"contract": CONTRACT, "format_registry": REGISTRY, "formats": formats})
+        json!({"contract": CONTRACT, "format_registry": REGISTRY, "corpus_formats": FormatId::CORPUS, "formats": formats})
     };
     serde_json::to_writer_pretty(std::io::stdout().lock(), &document)?;
     println!();
@@ -194,46 +195,73 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
 /// Resolve the input snapshot, extract observations, and publish the base package.
 pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
     let limits = args.policy.limits()?;
-    let input_root = args.root.canonicalize().context("resolve sample root")?;
-    ensure!(input_root.is_dir(), "--root must be a directory");
+    let input_root = args
+        .root
+        .as_ref()
+        .map(|path| path.canonicalize().context("resolve sample root"))
+        .transpose()?;
+    ensure!(
+        input_root.as_ref().is_none_or(|path| path.is_dir()),
+        "--root must be a directory"
+    );
+    crate::interrupt::install()?;
     let staging = publish::new_directory(&args.output)?;
     let root = staging.path();
-    let label = match args.label {
-        Some(crate::Label::Benign) => Some(0),
-        Some(crate::Label::Malicious) => Some(1),
-        _ => None,
-    };
-    let (kind, catalog_name) = if args.bfsort_sqlite.is_some() {
-        ("bfsort_sqlite", "catalog.jsonl")
-    } else if args.bfsort_query.is_some() {
-        ("bfsort_query", "catalog.json")
+    let label = args.label.and_then(crate::Label::value);
+    let (kind, catalog_name, mut requests) = if let Some(input) = args.files {
+        let name = "catalog.jsonl";
+        let progress = ui.progress("Hashing input files", None);
+        let requests =
+            catalog::loose_files(&input, &root.join(name), limits.max_size_bytes, label)?;
+        progress.finish_and_clear();
+        ("files", name, requests)
     } else {
-        ("requests", "catalog.jsonl")
-    };
-    let snapshot = root.join(catalog_name);
-    let mut requests = match (args.requests, args.bfsort_query, args.bfsort_sqlite) {
-        (Some(input), None, None) => {
-            copy_synced(&input, &snapshot)?;
-            catalog::requests(&snapshot, &input_root)?
+        let input_root = input_root.as_deref().context("--root is required")?;
+        match (args.requests, args.bfsort_query, args.bfsort_sqlite) {
+            (Some(input), None, None) => {
+                let name = "catalog.jsonl";
+                copy_synced(&input, &root.join(name))?;
+                (
+                    "requests",
+                    name,
+                    catalog::requests(&root.join(name), input_root)?,
+                )
+            }
+            (None, Some(input), None) => {
+                let name = "catalog.json";
+                copy_synced(&input, &root.join(name))?;
+                (
+                    "bfsort_query",
+                    name,
+                    catalog::bfsort_query(&root.join(name), input_root, label)?,
+                )
+            }
+            (None, None, Some(database)) => {
+                let name = "catalog.jsonl";
+                catalog::snapshot_sqlite(&database, &root.join(name))?;
+                (
+                    "bfsort_sqlite",
+                    name,
+                    catalog::archive_requests(&root.join(name), input_root, label)?,
+                )
+            }
+            _ => anyhow::bail!("exactly one catalog input is required"),
         }
-        (None, Some(input), None) => {
-            copy_synced(&input, &snapshot)?;
-            catalog::bfsort_query(&snapshot, &input_root, label)?
-        }
-        (None, None, Some(database)) => {
-            catalog::snapshot_sqlite(&database, &snapshot)?;
-            catalog::archive_requests(&snapshot, &input_root, label)?
-        }
-        _ => anyhow::bail!("exactly one catalog input is required"),
     };
     let mut artifacts = BTreeMap::new();
     if let Some(input) = args.additional_requests {
         let name = "additional-requests.jsonl";
         let snapshot = root.join(name);
         copy_synced(&input, &snapshot)?;
-        for (id, request) in catalog::requests(&snapshot, &input_root)? {
+        for (id, request) in catalog::requests(
+            &snapshot,
+            input_root.as_deref().context("--root is required")?,
+        )? {
             ensure!(
-                request.formats.iter().copied().any(catalog::corpus_format),
+                request
+                    .formats
+                    .iter()
+                    .any(|format| FormatId::CORPUS.contains(format)),
                 "additional requests must declare one of the seven corpus formats"
             );
             ensure!(
@@ -253,7 +281,7 @@ pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
     } else {
         0
     };
-    let snapshot_id = publish::sha256(&snapshot)?;
+    let snapshot_id = publish::sha256(&root.join(catalog_name))?;
     let mut requests: Vec<_> = requests.into_iter().collect();
     if kind == "bfsort_sqlite" {
         // Reuse parsed ZIP directories across adjacent members in each worker.
@@ -278,7 +306,6 @@ pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
         !requests.is_empty(),
         "catalog contains no requested identities"
     );
-    crate::interrupt::install()?;
     let features = registry::registry()?;
     let spool = tempfile::tempdir_in(root)?;
     let mut views = BTreeMap::new();

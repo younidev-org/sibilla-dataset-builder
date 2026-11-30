@@ -2,7 +2,7 @@
 
 [< Back to Sibilla Dataset Builder](../README.md) • [Documentation Hub](README.md)
 
-Contributor reference. For commands, see [CLI usage](USAGE.md) or [mixed-format extraction](MIXED_FORMATS.md).
+Contributor reference. For commands, see [CLI usage](USAGE.md) or [corpus extraction](MIXED_FORMATS.md).
 
 ## Crate responsibilities
 
@@ -17,9 +17,11 @@ Contributor reference. For commands, see [CLI usage](USAGE.md) or [mixed-format 
 | `sibilla-b-output` | Typed CSV/Arrow/Parquet tables and atomic publication |
 | `sibilla-b-dataset` | Table validation, deduplication, grouped and frozen splits |
 
-The mixed CLI keeps catalog loading, worker scheduling, and artifact publication in separate modules. The PDF crate separates raw extraction and format orchestration from parsed-document measurements. The output crate owns Arrow feature schemas, row conversion, table I/O, and publication. The PDF extractor and output schema share the same declared PDF name vocabulary.
+The corpus CLI keeps catalog loading, worker scheduling, and artifact publication in separate modules. The PDF crate separates raw extraction and format orchestration from parsed-document measurements. The output crate owns Arrow feature schemas, row conversion, table I/O, and publication. The PDF extractor and output schema share the same declared PDF name vocabulary.
 
 ## Processing and storage
+
+PDF table extraction uses the following flow.
 
 - Deterministic discovery feeds N coordinator threads.
 - Each thread supervises one reusable parser process.
@@ -29,7 +31,7 @@ The mixed CLI keeps catalog loading, worker scheduling, and artifact publication
 - Full feature rows spool to disk; paths and identity/group maps remain in RAM.
 - External manifests and sorting are still needed for million-file scale.
 
-The mixed pipeline reads hash-keyed requests, checks content identity in workers, and writes a sorted outcome ledger. A bounded result queue per worker and disk spools feed per-format features and masks. Package metadata includes the input snapshot and extraction policy fingerprints. Frozen split assembly validates the package and joins by SHA-256 without rereading input samples.
+The corpus pipeline builds hash-keyed requests from a loose-file scan, JSONL manifest, or BFsort catalog. Workers verify the requested SHA-256 before measuring each sample. Loose-file discovery streams the initial hashes and records duplicate paths in the snapshot. ZIP requests run in archive order to reuse ZIP directories across jobs. A bounded result queue per worker and disk spools feed the outcome ledger, per-format features, and masks. Inspection and split assembly share package validation and join by SHA-256 using the published artifacts.
 
 ## Boundaries
 

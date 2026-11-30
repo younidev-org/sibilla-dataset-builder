@@ -1,13 +1,28 @@
-# Mixed-format extraction and frozen splits
+# Corpus extraction and frozen splits
 
 Sibilla B produces one outcome per requested SHA-256 and one feature row per usable observation. The registry follows Appendix A of the Sibilla thesis. Dedicated adapters have explicit feature schemas. Registered formats without a dedicated adapter use the shared byte measurements.
+
+## Extract loose files
+
+Run `extract corpus` on a single file or a directory. It recursively scans regular files, skips symlinks, hashes each input, and extracts each unique SHA-256 once. Supply the class for the whole input with `--type benign`, `--type malicious`, or `--type unknown`. For per-file labels, shebang-free shell scripts, or year metadata, use a request manifest with catalog format evidence.
+
+```sh
+sibilla-b extract corpus --files ./samples --type benign -j 4 -o ./sibilla-base
+sibilla-b inspect ./sibilla-base --json --columns
+```
+
+Loose inputs must be readable and fit within `--max-size-mb` so they can be assigned a verified identity. A failure during hashing stops the run and identifies the affected path. Use a request manifest when expected hashes are available and missing or oversized samples need outcome rows. After hashing, workers verify the bytes again to detect changes. The loose-file snapshot records each original relative path, including duplicate content.
+
+A supported shell shebang supplies local format evidence. Extensionless files and renamed files use the same content routing. Use the BFsort SQLite input below to read the individual members of sorted export ZIPs.
+
+`extract mixed` is an alias for `extract corpus`. Corpus outputs are staged and published atomically. An interrupted corpus run can be restarted with the same command.
 
 ## Extract the 2020–2025 BFsort ZIP corpus
 
 Put the annual BFsort export directories under one root. Sibilla B resolves each catalog row using `<root>/<year>-malware-export/<archive_path>` and reads the member named in `export_entries.path`. The SQLite mode requires the `sqlite3` CLI with `-safe` support.
 
 ```sh
-sibilla-b extract mixed --bfsort-sqlite ./20-25-malware.sqlite \
+sibilla-b extract corpus --bfsort-sqlite ./20-25-malware.sqlite \
   --root ./exports --type malicious -j 4 -o ./sibilla-base
 ```
 
@@ -32,8 +47,8 @@ The SQLite `detected_format` column is BFsort's file format. The catalog and yea
 Freeze the catalog query and point Sibilla B at the repository containing its objects.
 
 ```sh
-bfsort --json query ./2021-malware-ingested --include-format pdf,pe,elf,doc,docx,xls,xlsx,ppt,pptx > query.json
-sibilla-b extract mixed --bfsort-query query.json --root ./2021-malware-ingested \
+bfsort --json query ./2021-malware-ingested --include-format elf,xls,docx,shell,ppt,pdf,doc > query.json
+sibilla-b extract corpus --bfsort-query query.json --root ./2021-malware-ingested \
   --type malicious -j 4 -o ./sibilla-2021-base
 ```
 
@@ -46,9 +61,9 @@ For per-file labels or files from multiple collections, use a JSONL request mani
 ```
 
 ```sh
-sibilla-b extract mixed -i requests.jsonl --root ./samples -j 4 -o ./sibilla-base
+sibilla-b extract corpus -i requests.jsonl --root ./samples -j 4 -o ./sibilla-base
 sibilla-b schema
-sibilla-b schema --format pe
+sibilla-b schema --format elf
 sibilla-b schema --format docx --stream-mode decoded
 ```
 
@@ -73,7 +88,7 @@ The default mixed policy is structural. `--stream-mode decoded` enables optional
 
 PDF co-occurrence indicators describe evidence in the same document. They do not establish a connection between the events. Executable attachment type indicators require decoded mode. An ELF without a GNU stack declaration has an unknown executable-stack value. VBA container markers count candidate stream names. Decoded mode adds the source and workbook measurements described below. Shell counts describe words, including potential arguments, with unknown values when lexing fails.
 
-The new extraction schemas are published under the `sibilla-base-v3` contract. Earlier mixed base packages remain readable by `dataset assemble`. Re-extract a cohort to use the new fields consistently across its splits.
+The extraction schemas use the `sibilla-base-v3` contract. Detector `sibilla-content-v2` adds shell shebang recognition. Earlier base packages remain readable by `inspect` and `dataset assemble`. Use a consistent detector and extraction policy across cohorts you intend to compare.
 
 ## Office macro coverage and encoded content
 
@@ -105,6 +120,8 @@ Sibilla B treats code and formulas as data. Runtime string construction, compute
 | `clamav.jsonl`, `additional-requests.jsonl` | Optional snapshots of verdicts and loose-file requests |
 | `base_metadata.json` | Registry, schemas, column order and units, extraction policy, and artifact checksums |
 | `report.json` | Requested, usable, and outcome counts with per-format coverage and labels |
+
+Use `inspect` on the base directory to validate checksums, reconcile the feature and outcome tables, and show counts by view. Use `--json` for the coverage report and `--columns` for the feature schema.
 
 Join by `sample_id`. Remove the join key when fitting a model. Use the per-view column order from `base_metadata.json` to interpret the two strings of `0` and `1` in `masks/`. The strings exclude `sample_id`.
 

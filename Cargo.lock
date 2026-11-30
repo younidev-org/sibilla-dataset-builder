@@ -1458,6 +1458,7 @@ name = "sibilla-b-cli"
 version = "0.6.0"
 dependencies = [
  "anyhow",
+ "cfb",
  "clap",
  "console",
  "indicatif",

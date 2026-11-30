@@ -387,3 +387,106 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
         })
     );
 }
+
+/// Carry all seven corpus views from loose, extensionless files through frozen splits.
+#[test]
+fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
+    use std::{
+        io::{Cursor, Write},
+        os::unix::fs::symlink,
+    };
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut docx = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for name in ["[Content_Types].xml", "word/document.xml"] {
+        docx.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        docx.write_all(b"<fixture/>").unwrap();
+    }
+    let mut fixtures = vec![
+        (FormatId::Pdf, b"%PDF-1.7\n".to_vec()),
+        (FormatId::Elf, fs::read("/bin/true").unwrap()),
+        (
+            FormatId::Shell,
+            b"#!/usr/bin/env -S bash -eu\necho fixture\n".to_vec(),
+        ),
+        (FormatId::Docx, docx.finish().unwrap().into_inner()),
+    ];
+    for (format, stream) in [
+        (FormatId::Doc, "WordDocument"),
+        (FormatId::Xls, "Workbook"),
+        (FormatId::Ppt, "PowerPoint Document"),
+    ] {
+        let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+        compound
+            .create_stream(stream)
+            .unwrap()
+            .write_all(b"fixture")
+            .unwrap();
+        fixtures.push((format, compound.into_inner().into_inner()));
+    }
+
+    let samples = root.join("samples");
+    let nested = samples.join("nested");
+    fs::create_dir_all(&nested).unwrap();
+    for (index, (_, bytes)) in fixtures.iter().enumerate() {
+        fs::write(nested.join(format!("sample-{index}")), bytes).unwrap();
+    }
+    fs::copy(nested.join("sample-2"), samples.join("duplicate.pdf")).unwrap();
+    symlink(nested.join("sample-0"), samples.join("ignored-link")).unwrap();
+
+    let base = samples.join("base");
+    succeeds(&[
+        "extract",
+        "corpus",
+        "--files",
+        samples.to_str().unwrap(),
+        "--type",
+        "benign",
+        "-o",
+        base.to_str().unwrap(),
+        "-j",
+        "2",
+    ]);
+    let ledger = outcomes(&base);
+    assert_eq!(ledger.len(), FormatId::CORPUS.len());
+    let mut assignments = Vec::new();
+    for (index, (format, bytes)) in fixtures.iter().enumerate() {
+        let id = hash(bytes);
+        let row = ledger.iter().find(|row| row["sample_id"] == id).unwrap();
+        assert_eq!(row["view_id"], format.id());
+        assert_eq!(row["feature_schema_id"], format.schema().unwrap());
+        assert_eq!(row["is_malware"], false);
+        assert_eq!(row["identity_verified"], true);
+        let split = ["train", "validation", "test"][index % 3];
+        assignments.push(json!({"sample_id": id, "split": split}));
+    }
+
+    let output = succeeds(&["inspect", base.to_str().unwrap(), "--json", "--columns"]);
+    let inspection: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(inspection["catalog_kind"], "files");
+    assert_eq!(inspection["report"]["usable_rows"], 7);
+    assert_eq!(inspection["report"]["catalog_occurrences"], 8);
+    assert!(inspection["views"]["shell"]["columns"].is_array());
+
+    let assignment_path = root.join("assignments.jsonl");
+    jsonl(&assignment_path, &assignments);
+    let dataset = root.join("dataset");
+    succeeds(&[
+        "dataset",
+        "assemble",
+        "--base",
+        base.to_str().unwrap(),
+        "--assignments",
+        assignment_path.to_str().unwrap(),
+        "-o",
+        dataset.to_str().unwrap(),
+    ]);
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(dataset.join("dataset_metadata.json")).unwrap()).unwrap();
+    assert_eq!(
+        metadata["split_counts"],
+        json!({"train": 3, "validation": 2, "test": 2})
+    );
+}

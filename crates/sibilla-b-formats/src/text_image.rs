@@ -5,6 +5,31 @@ use crate::Parsed;
 use sibilla_b_schema::mixed::{FormatId, ImageFeatures, Measurements, ScriptFeatures};
 use std::io::Cursor;
 
+/// Recognize a bounded shell shebang without interpreting script contents or the filename.
+pub(crate) fn has_shell_shebang(bytes: &[u8]) -> bool {
+    let Some(header) = bytes.strip_prefix(b"#!") else {
+        return false;
+    };
+    let prefix = &header[..header.len().min(256)];
+    let line = match prefix.iter().position(|byte| *byte == b'\n') {
+        Some(end) => &prefix[..end],
+        None if prefix.len() == header.len() => prefix,
+        None => return false,
+    };
+    let Ok(line) = std::str::from_utf8(line) else {
+        return false;
+    };
+    let mut words = line.split_ascii_whitespace();
+    let mut interpreter = words.next().unwrap_or("").rsplit('/').next().unwrap_or("");
+    if interpreter == "env" {
+        interpreter = words.next().unwrap_or("");
+        if matches!(interpreter, "-S" | "--split-string") {
+            interpreter = words.next().unwrap_or("");
+        }
+    }
+    matches!(interpreter, "sh" | "bash" | "dash" | "ash" | "ksh" | "zsh")
+}
+
 /// Decode supported text encodings and count static script measurements.
 pub(crate) fn script(format: FormatId, bytes: &[u8]) -> Parsed {
     let (encoding, offset) =

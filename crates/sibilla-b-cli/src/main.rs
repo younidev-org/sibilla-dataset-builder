@@ -3,6 +3,7 @@
 
 mod benchmark;
 mod config;
+mod discovery;
 mod extract;
 mod inspect;
 mod interrupt;
@@ -18,7 +19,7 @@ use std::path::PathBuf;
     version,
     about = "Extract static file features and build reproducible datasets offline",
     arg_required_else_help = true,
-    after_help = "Command options used below:\n  -i, --input PATH    PDF file or folder for extraction; feature table for dataset build\n  -o, --output PATH   New output file or dataset directory (existing paths are refused)\n                     Extraction: use .parquet or .csv, or pass --format\n  -j, --workers N     Parallel workers (extract: parsers; dataset: output writers)\n  --type LABEL       benign, malicious, or unknown (required for extraction)\n\nFull command options:\n  sibilla-b extract pdf --help\n  sibilla-b dataset build --help\n  sibilla-b benchmark pdf --help\n\nExamples:\n  sibilla-b extract pdf -i samples -o features.parquet --type benign\n  sibilla-b dataset build -i features.parquet -o datasets/pdf-v5\n  sibilla-b benchmark pdf -i samples --workers 1,2,4\n  sibilla-b --color never extract pdf --help"
+    after_help = "Common options\n  --files PATH        One file or a directory for corpus extraction\n  -i, --input PATH    PDF file or folder for extract pdf, or a feature table for dataset build\n  -o, --output PATH  New output file or dataset directory\n  -j, --workers N    Parallel extraction workers\n\nExamples:\n  sibilla-b extract corpus --files samples --type benign -o base\n  sibilla-b inspect base\n  sibilla-b dataset assemble --base base --assignments splits.jsonl -o dataset\n  sibilla-b schema --format elf\n  sibilla-b extract pdf --help"
 )]
 struct Cli {
     /// Color output: enabled by default; auto detects terminals
@@ -40,14 +41,14 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Command {
-    /// Inspect every row of an extraction table, including partial reasons and missing values
+    /// Inspect a corpus base package or a PDF extraction table
     Inspect {
-        /// CSV or Parquet extraction table
+        /// Base package directory or PDF extraction table
         input: PathBuf,
         /// Print a machine-readable summary
         #[arg(long)]
         json: bool,
-        /// Show readable column names alongside their exported names
+        /// Show the columns and their identifiers
         #[arg(long)]
         columns: bool,
     },
@@ -88,8 +89,9 @@ enum Format {
         after_help = "Output format:\n  Use an output ending in .parquet or .csv.\n  For a filename without an extension, pass --format parquet or --format csv.\n  Input files are read-only. Output paths must be new.\n\nExamples:\n  sibilla-b extract pdf -i sample.pdf --type unknown -o features.parquet\n  sibilla-b extract pdf -i benign_pdf_candidates --type benign -o benign_pdf_output.parquet\n  sibilla-b extract pdf -i samples --type unknown -o features.csv -j 4\n  sibilla-b extract pdf -i samples --type unknown -o features.parquet --resume"
     )]
     Pdf(Extract),
-    /// Extract a hash-keyed mixed-format Parquet package and outcome ledger
-    Mixed(mixed::ExtractArgs),
+    /// Extract static features into a hash-keyed corpus package
+    #[command(visible_alias = "mixed")]
+    Corpus(mixed::ExtractArgs),
 }
 #[derive(Subcommand)]
 enum BenchmarkFormat {
@@ -110,6 +112,17 @@ enum Label {
     Malicious,
     Unknown,
 }
+impl Label {
+    /// Convert a caller-supplied class to the persisted label.
+    fn value(self) -> Option<u8> {
+        match self {
+            Self::Benign => Some(0),
+            Self::Malicious => Some(1),
+            Self::Unknown => None,
+        }
+    }
+}
+
 #[derive(Args, Serialize, Deserialize)]
 #[group(skip)]
 struct Extract {
@@ -300,7 +313,7 @@ fn run(cli: Cli, ui: &ui::Ui, matches: &clap::ArgMatches) -> Result<()> {
                         .subcommand_matches("pdf")
                         .context("PDF arguments")?,
                 ),
-                Some(Format::Mixed(args)) => return mixed::run(args, ui),
+                Some(Format::Corpus(args)) => return mixed::run(args, ui),
                 None => (args, extract_matches),
             };
             if args.schema_version {

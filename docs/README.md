@@ -10,7 +10,7 @@ Pick the task you want to finish.
 | Look up dataset options | [Dataset option table](CONFIGURATION.md#dataset-option-table) |
 | Manage settings, feature groups, and column aliases | [Configuration](CONFIGURATION.md) |
 | Extract a PDF or folder | [Extract PDFs](USAGE.md#extract-pdfs) |
-| Extract a BFsort snapshot with per-format schemas | [Mixed-format extraction](MIXED_FORMATS.md) |
+| Extract a corpus from loose files or BFsort exports | [Corpus extraction](MIXED_FORMATS.md) |
 | Choose structural or decoded measurements | [Stream modes](USAGE.md#choose-stream-measurements) |
 | Limit extraction to the first N files | [Input limit](USAGE.md#limit-the-number-of-input-files) |
 | Inspect actions, scripts, attachments, and URLs | [Static analysis](USAGE.md#inspect-malware-related-measurements) |

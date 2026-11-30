@@ -4,7 +4,9 @@
 
 Examples assume `sibilla-b` is on your `PATH`. For a local build, use `target/release/sibilla-b` instead.
 
-## Prefer a config file
+For ELF, XLS, DOCX, shell, PPT, PDF, and DOC in one package, use the [corpus commands](MIXED_FORMATS.md). The commands here cover PDF extraction tables and PDF-specific settings.
+
+## Configure PDF extraction
 
 ```sh
 sibilla-b config init --format pdf -o extract.toml

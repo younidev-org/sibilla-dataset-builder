@@ -4,8 +4,61 @@
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
-/// Read every extraction row with bounded sample storage and report quality and missingness.
+/// Inspect a verified corpus directory or a PDF extraction table.
 pub fn run(path: &Path, as_json: bool, columns: bool) -> Result<()> {
+    if path.is_dir() {
+        inspect_corpus(path, as_json, columns)
+    } else {
+        inspect_pdf_table(path, as_json, columns)
+    }
+}
+
+/// Report validated corpus totals and the schemas of its published views.
+fn inspect_corpus(path: &Path, as_json: bool, columns: bool) -> Result<()> {
+    let (metadata, report) = sibilla_b_dataset::mixed::inspect(path)?;
+    if as_json {
+        let views: BTreeMap<_, _> = metadata
+            .views
+            .iter()
+            .map(|(name, view)| {
+                let mut summary = json!({"schema": view.feature_schema_id, "rows": view.rows});
+                if columns {
+                    summary["columns"] = json!(view.columns);
+                }
+                (name, summary)
+            })
+            .collect();
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "contract": metadata.contract,
+                "catalog_kind": metadata.catalog_kind,
+                "report": report,
+                "views": views,
+            }))?
+        );
+    } else {
+        println!("Requested identities: {}", metadata.requested_identities);
+        println!("Usable feature rows: {}", report["usable_rows"]);
+        if let Some(outcomes) = report["outcomes"].as_object() {
+            for (status, count) in outcomes {
+                println!("  {status}: {count}");
+            }
+        }
+        for (name, view) in metadata.views {
+            println!("\n{name} ({}, {} rows)", view.feature_schema_id, view.rows);
+            if columns {
+                for column in view.columns {
+                    println!("  {} ({}, {})", column.id, column.data_type, column.unit);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Read PDF extraction rows and aggregate quality, missingness and parser diagnostics.
+fn inspect_pdf_table(path: &Path, as_json: bool, columns: bool) -> Result<()> {
     let schema = sibilla_b_output::extraction_schema();
     let mut quality = sibilla_b_output::quality::QualitySummary::default();
     let mut rows = 0u64;

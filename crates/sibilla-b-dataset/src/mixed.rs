@@ -15,8 +15,8 @@ use sibilla_b_output::{
 use sibilla_b_schema::{
     Status,
     mixed::{
-        COMMON_SCHEMA, CONTRACT, ClamavStatus, DETECTOR, FormatId, LEGACY_CONTRACT, REGISTRY,
-        SCAN_METADATA_CONTRACT,
+        COMMON_SCHEMA, CONTRACT, ClamavStatus, DETECTOR, FormatId, LEGACY_CONTRACT,
+        LEGACY_DETECTOR, REGISTRY, SCAN_METADATA_CONTRACT,
     },
     valid_sample_id,
 };
@@ -99,6 +99,15 @@ pub fn assemble_chronological(
         },
         output,
     )
+}
+
+/// Validate a base package and return its extraction report and declared views.
+pub fn inspect(base: &Path) -> Result<(BaseMetadata, Value)> {
+    let metadata = serde_json::from_slice(&std::fs::read(base.join("base_metadata.json"))?)?;
+    validate_metadata(base, &metadata)?;
+    validate_tables(base, &metadata)?;
+    let report = serde_json::from_slice(&std::fs::read(base.join("report.json"))?)?;
+    Ok((metadata, report))
 }
 
 /// Validate inputs and use the selected split policy to publish checked artifacts.
@@ -294,7 +303,7 @@ fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
             CONTRACT | SCAN_METADATA_CONTRACT | LEGACY_CONTRACT
         ) && metadata.format_registry == REGISTRY
             && metadata.common_schema_id == COMMON_SCHEMA
-            && metadata.detector == DETECTOR,
+            && matches!(metadata.detector.as_str(), DETECTOR | LEGACY_DETECTOR),
         "unsupported mixed-format base package"
     );
     ensure!(metadata.requested_identities > 0, "empty base package");
@@ -302,13 +311,14 @@ fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
         metadata.limits,
         &metadata.extractor_version,
         &metadata.contract,
+        &metadata.detector,
     ))?;
     ensure!(
         metadata.extraction_profile_sha256 == expected_profile,
         "extraction profile fingerprint mismatch"
     );
     let catalog_name = match metadata.catalog_kind.as_str() {
-        "requests" | "bfsort_sqlite" => "catalog.jsonl",
+        "requests" | "bfsort_sqlite" | "files" => "catalog.jsonl",
         "bfsort_query" => "catalog.json",
         _ => anyhow::bail!("unknown catalog snapshot type"),
     };

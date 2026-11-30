@@ -414,15 +414,25 @@ pub fn ledger_schema_for(contract: &str) -> Arc<Schema> {
 
 /// Hash only settings that affect observations, independently of source and worker count.
 pub fn profile(limits: Limits, extractor_version: &str) -> Value {
-    profile_for(limits, extractor_version, sibilla_b_schema::mixed::CONTRACT)
+    profile_for(
+        limits,
+        extractor_version,
+        sibilla_b_schema::mixed::CONTRACT,
+        sibilla_b_schema::mixed::DETECTOR,
+    )
 }
 
 /// Serialize a versioned observation policy for hashing and validation.
-pub fn profile_for(limits: Limits, extractor_version: &str, contract: &str) -> Value {
+pub fn profile_for(
+    limits: Limits,
+    extractor_version: &str,
+    contract: &str,
+    detector: &str,
+) -> Value {
     json!({
         "contract": contract,
         "registry": sibilla_b_schema::mixed::REGISTRY,
-        "detector": sibilla_b_schema::mixed::DETECTOR,
+        "detector": detector,
         "common_schema_id": COMMON_SCHEMA,
         "extractor_version": extractor_version,
         "limits": limits,

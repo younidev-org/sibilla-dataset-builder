@@ -9,7 +9,8 @@ pub const LEGACY_CONTRACT: &str = "sibilla-base-v1";
 pub const SCAN_METADATA_CONTRACT: &str = "sibilla-base-v2";
 pub const CONTRACT: &str = "sibilla-base-v3";
 pub const REGISTRY: &str = "sibilla-formats-v1";
-pub const DETECTOR: &str = "sibilla-content-v1";
+pub const LEGACY_DETECTOR: &str = "sibilla-content-v1";
+pub const DETECTOR: &str = "sibilla-content-v2";
 pub const COMMON_SCHEMA: &str = "common-v1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,17 @@ registry! {
 }
 
 impl FormatId {
+    /// Dedicated profiles selected for the BFsort archive corpus.
+    pub const CORPUS: &[Self] = &[
+        Self::Elf,
+        Self::Xls,
+        Self::Docx,
+        Self::Shell,
+        Self::Ppt,
+        Self::Pdf,
+        Self::Doc,
+    ];
+
     /// Return the original mixed schema accepted for compatibility with older artifacts.
     pub const fn previous_feature_schema(self) -> Option<&'static str> {
         match self {

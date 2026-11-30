@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 younidev-org.
 
-use crate::{Extract, Label};
+use crate::Extract;
 use anyhow::{Context, Result, bail};
 use sibilla_b_schema::{Limits, Record, Status};
 use std::{
@@ -9,52 +9,6 @@ use std::{
     sync::{Arc, Mutex, mpsc},
     time::Instant,
 };
-/// Collect input paths deterministically while respecting symlink and recursion policies.
-fn discover(
-    path: &Path,
-    recursive: bool,
-    files: &mut Vec<PathBuf>,
-    skip: &Path,
-    follow: bool,
-    visited: &mut std::collections::BTreeSet<PathBuf>,
-) -> Result<()> {
-    if path == skip {
-        return Ok(());
-    }
-    let metadata = std::fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink() {
-        if follow {
-            discover(
-                &std::fs::canonicalize(path)?,
-                recursive,
-                files,
-                skip,
-                follow,
-                visited,
-            )?;
-        }
-        return Ok(());
-    }
-    if metadata.is_file() {
-        files.push(path.to_owned());
-    } else if metadata.is_dir() {
-        if !visited.insert(std::fs::canonicalize(path)?) {
-            return Ok(());
-        }
-        let mut entries = std::fs::read_dir(path)?.collect::<std::io::Result<Vec<_>>>()?;
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries {
-            let kind = entry.file_type()?;
-            if kind.is_file()
-                || (recursive && kind.is_dir())
-                || (follow && kind.is_symlink() && (recursive || entry.path().is_file()))
-            {
-                discover(&entry.path(), recursive, files, skip, follow, visited)?;
-            }
-        }
-    }
-    Ok(())
-}
 /// Extract PDFs with supervised workers, validated resume and atomic table publication.
 pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
     if let Some(snapshot) = args.snapshot.as_mut() {
@@ -140,14 +94,11 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
         .snapshot
         .as_ref()
         .context("resolved extraction settings missing")?;
-    let mut files = Vec::new();
-    discover(
+    let mut files = crate::discovery::files(
         &input,
         !args.no_recursive,
-        &mut files,
         &checkpoint,
         args.follow_symlinks,
-        &mut Default::default(),
     )?;
     if let Some(limit) = args.limit {
         files.sort();
@@ -158,11 +109,10 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
     }
     let total = files.len();
     discovery.set_message("Validating checkpoints");
-    let label = match args.label.context("--type is required for extraction")? {
-        Label::Benign => Some(0),
-        Label::Malicious => Some(1),
-        Label::Unknown => None,
-    };
+    let label = args
+        .label
+        .context("--type is required for extraction")?
+        .value();
     let mut manifest = serde_json::json!({"schema":sibilla_b_schema::SCHEMA_VERSION,"version":env!("CARGO_PKG_VERSION"),"input":input,"files":files,"limits":limits,"label":label,"source":args.source,"collection_id":args.collection_id,"recursive":!args.no_recursive,"follow_symlinks":args.follow_symlinks,"format":format});
     manifest["profile_hash"] = snapshot["profile_hash"].clone();
     manifest["selection"] = serde_json::to_value(&args.selection)?;
@@ -213,7 +163,7 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
     let mut pending = Vec::new();
     let mut reused = 0;
     for (index, path) in files.into_iter().enumerate() {
-        crate::interrupt::check()?;
+        crate::interrupt::check_checkpointed()?;
         let shard = checkpoint.join(format!("{index:020}.json"));
         if args.resume && shard.exists() {
             let record: Record = serde_json::from_reader(std::fs::File::open(&shard)?)?;
@@ -334,14 +284,14 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
     let finalizing = ui.progress("Sorting and writing feature table", None);
     let mut shards = Vec::with_capacity(total);
     for index in 0..total {
-        crate::interrupt::check()?;
+        crate::interrupt::check_checkpointed()?;
         let path = checkpoint.join(format!("{index:020}.json"));
         let record: Record = serde_json::from_reader(std::fs::File::open(&path)?)?;
         let key = record.sample_id.unwrap_or_else(|| format!("~{index:020}"));
         shards.push((key, index, path));
     }
     shards.sort_by(|a, b| (&a.0, a.1).cmp(&(&b.0, b.1)));
-    crate::interrupt::check()?;
+    crate::interrupt::check_checkpointed()?;
     if let Some(path) = &args.failures {
         use std::io::Write;
         let parent = path
@@ -351,7 +301,7 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
         std::fs::create_dir_all(parent)?;
         let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
         for (_, _, shard) in &shards {
-            crate::interrupt::check()?;
+            crate::interrupt::check_checkpointed()?;
             let record: Record = serde_json::from_reader(std::fs::File::open(shard)?)?;
             if !matches!(record.extraction.status, Status::Success) {
                 serde_json::to_writer(temporary.as_file_mut(), &record)?;
@@ -359,7 +309,7 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
             }
         }
         temporary.as_file().sync_all()?;
-        crate::interrupt::check()?;
+        crate::interrupt::check_checkpointed()?;
         temporary.persist_noclobber(path)?;
         std::fs::File::open(parent)?.sync_all()?;
     }
@@ -370,7 +320,7 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
     let mut timeouts = 0;
     let mut reasons = std::collections::BTreeMap::<String, usize>::new();
     let rows = shards.into_iter().map(|entry| -> Result<_> {
-        crate::interrupt::check()?;
+        crate::interrupt::check_checkpointed()?;
         let record: Record = serde_json::from_reader(std::fs::File::open(entry.2)?)?;
         match record.extraction.status {
             Status::Success => succeeded += 1,

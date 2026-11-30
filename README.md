@@ -14,7 +14,6 @@
 
   <p align="center">
     <a href="#features">Features</a> •
-    <a href="#showcase">Showcase</a> •
     <a href="#quick-start">Quick Start</a> •
     <a href="#development">Development</a> •
     <a href="#guides">Guides</a>
@@ -25,92 +24,46 @@
 
 ## Features
 
-- 🔎 Extract static PDF features or build mixed-format Parquet packages from BFsort catalogs.
-- 📊 Save features as CSV or Parquet, with explicit nulls for unavailable values.
-- ♻️ Resume interrupted runs without repeating validated records.
-- 🧬 Combine labeled tables, remove exact duplicates, and create train/validation/test splits.
-- 🎛️ Use progress bars, optional colors, short flags, or quiet output for scripts.
-- 🧪 Try generated safe PDFs or measure throughput on your own corpus.
-
-```mermaid
-flowchart LR
-    PDFs[PDF files] --> Tables[CSV or Parquet features]
-    Tables --> Dataset[Dataset]
-    Dataset --> Splits[Train / validation / test]
-```
+- Extract static features for ELF, XLS, DOCX, shell, PPT, PDF, and DOC using content and catalog evidence.
+- Read loose files, JSONL manifests, BFsort objects, and cataloged ZIP members.
+- Publish SHA-256 keyed Parquet views, observation masks, and an outcome ledger with labels, provenance, and optional ClamAV results.
+- Assemble reproducible train, validation, and test memberships using frozen assignments or catalog years.
+- Use the dedicated PDF tools for CSV output, checkpointed extraction, and throughput benchmarks.
 
 > [!CAUTION]
-> Use a dedicated VM/container for untrusted files. The tool never executes or renders PDFs, but its worker restrictions are not complete isolation.
-
-<details>
-<summary><strong>Before using the results</strong></summary>
-
-- `pdf-v5` is still in development; unsupported measurements remain null.
-- Temporal evaluation and million-file external sorting are not available.
-- Related files need meaningful grouping to avoid leakage between splits.
-- Peak memory and storage type are not measured automatically by benchmarks.
-- Parser-internal decompression is limited per stream and by worker memory; it does not have a complete aggregate accounting limit.
-
-See [feature meanings](docs/FEATURE_SCHEMA.md), [dataset rules](docs/DATASET_PROTOCOL.md), and [security limits](SECURITY.md).
-
-</details>
-
-## Showcase
-
-See [safe demonstration](docs/USAGE.md#safe-demonstration) generates three one-page PDFs and builds a grouped dataset from them.
+> Use a dedicated VM or container for untrusted files. Sibilla B reads files statically. See [security limits](SECURITY.md).
 
 ## Quick start
 
-Use `sibilla-b` on Linux 5.6+ (x86-64 or AArch64). See [releases](docs/RELEASES.md) for packaged binaries or [Development](#development) to build from source.
+Use `sibilla-b` on Linux 5.6+ (x86-64 or AArch64). See [releases](docs/RELEASES.md) for packaged binaries or [Development](#development) to build from source. For a local release build, use `target/release/sibilla-b`.
 
-If you built locally, replace `sibilla-b` below with `target/release/sibilla-b`.
+### Extract a corpus
 
-For BFsort snapshots, mixed-format views, and frozen split assignments, follow [mixed-format extraction](docs/MIXED_FORMATS.md).
-
-### 1. Configure PDF extraction
+Use a single file or directory with one caller-supplied class. Set `--type` to `benign`, `malicious`, or `unknown`.
 
 ```sh
-sibilla-b config init --format pdf -o extract.toml
-sibilla-b config check extract.toml
-sibilla-b extract --config extract.toml
+sibilla-b extract corpus --files ./samples --type benign -j 4 -o ./base
+sibilla-b inspect ./base --json
 ```
 
-Edit the generated paths and set `input.label` to benign, malicious, or unknown before running. Paths in TOML resolve beside the config. Inputs are read-only and output paths must be new. See [configuration](docs/CONFIGURATION.md) for feature groups and overrides.
-
-### 2. Build a dataset
+For sorted BFsort ZIP exports, use the SQLite catalog to locate and verify each member.
 
 ```sh
-sibilla-b config init --command dataset -o dataset.toml
-sibilla-b dataset build --config dataset.toml
+sibilla-b extract corpus --bfsort-sqlite ./20-25-malware.sqlite \
+  --root ./exports --type malicious -j 4 -o ./malware-base
 ```
 
-Edit `input.paths` in the dataset config to combine labeled tables. Check the resulting `report.json`; use meaningful related-file grouping when available. Inline commands such as `sibilla-b extract pdf -i samples --type benign -o features.parquet` remain supported.
+Use `--stream-mode decoded` to enable bounded optional measurements such as PDF payload analysis and Office VBA and XLM analysis. See the [corpus guide](docs/MIXED_FORMATS.md) for format coverage, ZIP passwords, per-file labels, and missing values.
 
-### 3. Inspect the result
+### Assemble a dataset
+
+Supply one assignment per selected SHA-256 in `splits.jsonl`, with `sample_id` and `split`. The output contains validated split memberships that join to the base feature views by `sample_id`.
 
 ```sh
-sibilla-b inspect ./features.parquet
-sibilla-b inspect ./features.parquet --columns
-sibilla-b inspect ./features.parquet --json
+sibilla-b dataset assemble --base ./base --assignments ./splits.jsonl -o ./dataset
 ```
 
-Inspection reads every row, reporting labels, statuses, error reasons, missing values, decoding coverage statuses, unsupported filter names, and up to five sample errors. `--columns` maps readable names to canonical IDs and exported names.
-
-### 4. Adjust a run
-
-| I want to… | Add this option |
-| --- | --- |
-| Collect structure without optional decoding | `--stream-mode structural` |
-| Process at most 10,000 files | `--limit 10000` on `extract pdf` |
-| Use four workers | `-j 4` on `extract pdf` |
-| Resume an interrupted extraction | `--resume`, keeping the original input and output arguments |
-| Turn colors off | `--no-color` or `--color never` |
-| Hide progress and status | `--quiet` |
-| Inspect actions, JavaScript and attachment indicators | Default `--stream-mode decoded`; [feature definitions](docs/FEATURE_SCHEMA.md#static-malware-related-measurements-pdf-v5) |
-| Save failed or partial records | `--failures failures.jsonl` |
-| Read command help | `--help` |
-
-Start with the [safe demonstration](docs/USAGE.md#safe-demonstration) if you have no PDFs ready. The private `.fixtures` corpus is not required.
+For a dated catalog, use `--validation-year` and `--test-year` to derive chronological splits. For the PDF-only table workflow, see the [CLI guide](docs/USAGE.md) and [configuration reference](docs/CONFIGURATION.md).
 
 ## Development
 
@@ -132,7 +85,7 @@ Choose a guide by task, or browse the complete [documentation hub](docs/README.m
 | I want to… | Start here |
 | --- | --- |
 | Extract PDFs, resume, or try sample commands | [CLI usage](docs/USAGE.md) |
-| Extract multiple formats from a BFsort snapshot | [Mixed-format extraction](docs/MIXED_FORMATS.md) |
+| Extract a corpus from loose files or BFsort exports | [Mixed-format extraction](docs/MIXED_FORMATS.md) |
 | Combine tables and create reliable splits | [Build a dataset](docs/DATASET_PROTOCOL.md) |
 | Understand missing values and output columns | [Read the feature table](docs/FEATURE_SCHEMA.md) |
 | Handle untrusted PDFs safely | [Security](SECURITY.md) |

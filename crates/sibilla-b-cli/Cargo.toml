@@ -30,6 +30,9 @@ indicatif = { version = "0.18", default-features = false, features = ["unicode-w
 console = "0.16"
 toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
 
+[dev-dependencies]
+cfb = "=0.14.0"
+
 [[bin]]
 name = "sibilla-b"
 path = "src/main.rs"
