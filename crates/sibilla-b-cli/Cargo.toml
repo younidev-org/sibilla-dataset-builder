@@ -14,6 +14,7 @@ clap.workspace = true
 
 sibilla-b-core = { path = "../sibilla-b-core" }
 sibilla-b-pdf = { path = "../sibilla-b-pdf" }
+sibilla-b-formats = { path = "../sibilla-b-formats" }
 
 sibilla-b-output = { path = "../sibilla-b-output" }
 tempfile = "3"
@@ -21,6 +22,7 @@ tempfile = "3"
 sibilla-b-dataset = { path = "../sibilla-b-dataset" }
 
 sha2.workspace = true
+zip = { version = "=9.1.3", default-features = false, features = ["deflate-flate2-zlib-rs", "aes-crypto"] }
 
 libc = "0.2"
 

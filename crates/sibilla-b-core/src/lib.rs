@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 younidev-org.
 
-//! Worker protocol and OS restrictions. The coordinator never parses PDFs.
+//! Worker protocol and OS restrictions. The coordinator never parses samples.
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sibilla_b_schema::{Extraction, FormatExtractor, Limits};
 use std::{
     io::{BufRead, Read, Write},
@@ -132,17 +132,25 @@ pub fn restrict_worker() -> Result<()> {
 
 /// Serve bounded file-extraction jobs through the restricted worker protocol.
 pub fn worker_loop(extractor: impl FormatExtractor) -> Result<()> {
-    restrict_worker()?;
-    let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout().lock();
-    for line in stdin.lock().lines() {
-        let job: Job = serde_json::from_str(&line?)?;
+    serve_jobs(|job: Job| {
         job.selection.validate(
             job.limits.decode_images,
             job.limits.stream_mode == sibilla_b_schema::StreamMode::Structural,
         )?;
         set_cpu_budget(job.limits.timeout_seconds)?;
-        let result = read_and_extract(&job, &extractor);
+        Ok(read_and_extract(&job, &extractor))
+    })
+}
+
+/// Serve typed requests using the same restricted subprocess for each adapter.
+pub fn serve_jobs<J: DeserializeOwned, T: Serialize>(
+    mut handler: impl FnMut(J) -> Result<T>,
+) -> Result<()> {
+    restrict_worker()?;
+    let stdin = std::io::stdin();
+    let mut stdout = std::io::stdout().lock();
+    for line in stdin.lock().lines() {
+        let result = handler(serde_json::from_str(&line?)?)?;
         serde_json::to_writer(&mut stdout, &result)?;
         writeln!(stdout)?;
         stdout.flush()?;
@@ -150,7 +158,7 @@ pub fn worker_loop(extractor: impl FormatExtractor) -> Result<()> {
     Ok(())
 }
 /// Refresh the per-job CPU ceiling using cumulative worker CPU usage.
-fn set_cpu_budget(seconds: u64) -> Result<()> {
+pub fn set_cpu_budget(seconds: u64) -> Result<()> {
     unsafe {
         let mut usage: libc::rusage = std::mem::zeroed();
         let mut current: libc::rlimit = std::mem::zeroed();
@@ -207,34 +215,72 @@ fn read_and_extract(job: &Job, extractor: &impl FormatExtractor) -> Extraction {
         status: sibilla_b_schema::Status::Rejected,
         error_code: Some(code.into()),
     };
-    let result = (|| -> Result<Vec<u8>> {
-        let file = open_sample(&job.path)?;
-        if !file.metadata()?.is_file() {
-            bail!("not regular");
-        }
-        let mut bytes = Vec::new();
-        file.take(job.limits.max_size_bytes.saturating_add(1))
-            .read_to_end(&mut bytes)?;
-        Ok(bytes)
-    })();
-    match result {
+    match read_sample(&job.path, job.limits.max_size_bytes) {
         Ok(bytes) => extractor.extract_selected(&bytes, job.limits, &job.selection),
         Err(_) => rejected("input_read_failed"),
     }
 }
 
+/// Read at most one byte beyond the configured size ceiling, detecting file growth.
+pub fn read_sample(path: &std::path::Path, limit: u64) -> Result<Vec<u8>> {
+    let file = open_sample(path)?;
+    if !file.metadata()?.is_file() {
+        bail!("not regular");
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum WorkerFailure {
+    Timeout,
+    Crash,
+}
+
 /// One reusable parser process. A timed-out or crashed process is discarded.
-pub struct Worker {
+pub struct Worker<T = Extraction> {
     child: std::process::Child,
     input: std::process::ChildStdin,
-    results: std::sync::mpsc::Receiver<Result<Extraction, String>>,
+    results: std::sync::mpsc::Receiver<Result<T, String>>,
 }
 impl Worker {
     /// Spawn a reusable parser process and connect its bounded result channel.
     pub fn start(executable: &std::path::Path) -> Result<Self> {
+        Self::start_for(executable, "worker")
+    }
+
+    /// Submit a PDF extraction job and preserve the existing failure record contract.
+    pub fn extract(&mut self, job: &Job) -> Result<Extraction> {
+        Ok(self
+            .submit(job, job.limits.timeout_seconds)
+            .unwrap_or_else(|failure| {
+                let (status, reason) = failure.outcome();
+                Extraction {
+                    common_features: None,
+                    format_features: None,
+                    status,
+                    error_code: Some(reason.into()),
+                }
+            }))
+    }
+}
+
+impl WorkerFailure {
+    pub fn outcome(self) -> (sibilla_b_schema::Status, &'static str) {
+        use sibilla_b_schema::Status;
+        match self {
+            Self::Timeout => (Status::Timeout, "worker_timeout"),
+            Self::Crash => (Status::Failed, "worker_crash"),
+        }
+    }
+}
+
+impl<T: DeserializeOwned + Send + 'static> Worker<T> {
+    pub fn start_for(executable: &std::path::Path, command: &str) -> Result<Self> {
         use std::process::{Command, Stdio};
         let mut child = Command::new(executable)
-            .arg("worker")
+            .arg(command)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -260,8 +306,12 @@ impl Worker {
             results,
         })
     }
-    /// Submit one job and convert worker timeout or death into a failure record.
-    pub fn extract(&mut self, job: &Job) -> Result<Extraction> {
+    /// Submit one job and reap the child when its reply is missing or invalid.
+    pub fn submit(
+        &mut self,
+        job: &impl Serialize,
+        timeout_seconds: u64,
+    ) -> Result<T, WorkerFailure> {
         let sent = (|| -> Result<()> {
             serde_json::to_writer(&mut self.input, job)?;
             writeln!(self.input)?;
@@ -270,7 +320,7 @@ impl Worker {
         })();
         let received = if sent.is_ok() {
             self.results
-                .recv_timeout(std::time::Duration::from_secs(job.limits.timeout_seconds))
+                .recv_timeout(std::time::Duration::from_secs(timeout_seconds))
         } else {
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected)
         };
@@ -279,24 +329,13 @@ impl Worker {
             result => {
                 self.child.kill().ok();
                 self.child.wait().ok();
-                let timeout = matches!(result, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
-                Ok(Extraction {
-                    common_features: None,
-                    format_features: None,
-                    status: if timeout {
-                        sibilla_b_schema::Status::Timeout
+                Err(
+                    if matches!(result, Err(std::sync::mpsc::RecvTimeoutError::Timeout)) {
+                        WorkerFailure::Timeout
                     } else {
-                        sibilla_b_schema::Status::Failed
+                        WorkerFailure::Crash
                     },
-                    error_code: Some(
-                        if timeout {
-                            "worker_timeout"
-                        } else {
-                            "worker_crash"
-                        }
-                        .into(),
-                    ),
-                })
+                )
             }
         }
     }
@@ -305,7 +344,7 @@ impl Worker {
         Ok(self.child.try_wait()?.is_none())
     }
 }
-impl Drop for Worker {
+impl<T> Drop for Worker<T> {
     /// Kill and reap the parser process when its supervisor is dropped.
     fn drop(&mut self) {
         self.child.kill().ok();

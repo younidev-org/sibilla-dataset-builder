@@ -10,7 +10,7 @@
     <a href="docs/README.md"><img src="https://img.shields.io/badge/Documentation%20Hub-0969DA?style=for-the-badge&amp;logo=mdbook&amp;logoColor=white" alt="Open the Sibilla Dataset Builder documentation hub"></a>
   </p>
 
-  <p>A Rust CLI for extracting static PDF features and assembling reproducible datasets.</p>
+  <p>A Rust CLI for extracting static file features and assembling reproducible datasets.</p>
 
   <p align="center">
     <a href="#features">Features</a> •
@@ -25,7 +25,7 @@
 
 ## Features
 
-- 🔎 Extract static features from a PDF or a folder of PDFs.
+- 🔎 Extract static PDF features or build mixed-format Parquet packages from BFsort catalogs.
 - 📊 Save features as CSV or Parquet, with explicit nulls for unavailable values.
 - ♻️ Resume interrupted runs without repeating validated records.
 - 🧬 Combine labeled tables, remove exact duplicates, and create train/validation/test splits.
@@ -65,7 +65,9 @@ Use `sibilla-b` on Linux 5.6+ (x86-64 or AArch64). See [releases](docs/RELEASES.
 
 If you built locally, replace `sibilla-b` below with `target/release/sibilla-b`.
 
-### 1. Configure extraction
+For BFsort snapshots, mixed-format views, and frozen split assignments, follow [mixed-format extraction](docs/MIXED_FORMATS.md).
+
+### 1. Configure PDF extraction
 
 ```sh
 sibilla-b config init --format pdf -o extract.toml
@@ -130,6 +132,7 @@ Choose a guide by task, or browse the complete [documentation hub](docs/README.m
 | I want to… | Start here |
 | --- | --- |
 | Extract PDFs, resume, or try sample commands | [CLI usage](docs/USAGE.md) |
+| Extract multiple formats from a BFsort snapshot | [Mixed-format extraction](docs/MIXED_FORMATS.md) |
 | Combine tables and create reliable splits | [Build a dataset](docs/DATASET_PROTOCOL.md) |
 | Understand missing values and output columns | [Read the feature table](docs/FEATURE_SCHEMA.md) |
 | Handle untrusted PDFs safely | [Security](SECURITY.md) |

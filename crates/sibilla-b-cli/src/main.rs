@@ -6,6 +6,7 @@ mod config;
 mod extract;
 mod inspect;
 mod interrupt;
+mod mixed;
 mod ui;
 use anyhow::{Context, Result, bail};
 use clap::{Args, ColorChoice, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
@@ -15,7 +16,7 @@ use std::path::PathBuf;
 #[command(
     name = "sibilla-b",
     version,
-    about = "Extract static PDF features and build reproducible datasets offline",
+    about = "Extract static file features and build reproducible datasets offline",
     arg_required_else_help = true,
     after_help = "Command options used below:\n  -i, --input PATH    PDF file or folder for extraction; feature table for dataset build\n  -o, --output PATH   New output file or dataset directory (existing paths are refused)\n                     Extraction: use .parquet or .csv, or pass --format\n  -j, --workers N     Parallel workers (extract: parsers; dataset: output writers)\n  --type LABEL       benign, malicious, or unknown (required for extraction)\n\nFull command options:\n  sibilla-b extract pdf --help\n  sibilla-b dataset build --help\n  sibilla-b benchmark pdf --help\n\nExamples:\n  sibilla-b extract pdf -i samples -o features.parquet --type benign\n  sibilla-b dataset build -i features.parquet -o datasets/pdf-v5\n  sibilla-b benchmark pdf -i samples --workers 1,2,4\n  sibilla-b --color never extract pdf --help"
 )]
@@ -52,6 +53,10 @@ enum Command {
     },
     #[command(hide = true)]
     Worker,
+    #[command(hide = true)]
+    MixedWorker,
+    /// List the format registry or print the typed schema of a feature view
+    Schema(mixed::SchemaArgs),
     /// Generate or validate commented configuration files
     Config {
         #[command(subcommand)]
@@ -83,6 +88,8 @@ enum Format {
         after_help = "Output format:\n  Use an output ending in .parquet or .csv.\n  For a filename without an extension, pass --format parquet or --format csv.\n  Input files are read-only. Output paths must be new.\n\nExamples:\n  sibilla-b extract pdf -i sample.pdf --type unknown -o features.parquet\n  sibilla-b extract pdf -i benign_pdf_candidates --type benign -o benign_pdf_output.parquet\n  sibilla-b extract pdf -i samples --type unknown -o features.csv -j 4\n  sibilla-b extract pdf -i samples --type unknown -o features.parquet --resume"
     )]
     Pdf(Extract),
+    /// Extract a hash-keyed mixed-format Parquet package and outcome ledger
+    Mixed(mixed::ExtractArgs),
 }
 #[derive(Subcommand)]
 enum BenchmarkFormat {
@@ -92,7 +99,9 @@ enum BenchmarkFormat {
 #[derive(Subcommand)]
 enum Dataset {
     /// Validate tables, deduplicate samples and write train/validation/test splits
-    Build(Build),
+    Build(Box<Build>),
+    /// Validate a mixed-format base package and publish frozen split memberships
+    Assemble(mixed::AssembleArgs),
 }
 #[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -277,6 +286,8 @@ fn run(cli: Cli, ui: &ui::Ui, matches: &clap::ArgMatches) -> Result<()> {
             columns,
         } => inspect::run(&input, json, columns)?,
         Command::Worker => sibilla_b_core::worker_loop(sibilla_b_pdf::PdfExtractor)?,
+        Command::MixedWorker => mixed::worker()?,
+        Command::Schema(args) => mixed::schema(args)?,
         Command::Config { command } => config::command(command)?,
         Command::Extract { args, format } => {
             let extract_matches = matches
@@ -289,6 +300,7 @@ fn run(cli: Cli, ui: &ui::Ui, matches: &clap::ArgMatches) -> Result<()> {
                         .subcommand_matches("pdf")
                         .context("PDF arguments")?,
                 ),
+                Some(Format::Mixed(args)) => return mixed::run(args, ui),
                 None => (args, extract_matches),
             };
             if args.schema_version {
@@ -301,7 +313,7 @@ fn run(cli: Cli, ui: &ui::Ui, matches: &clap::ArgMatches) -> Result<()> {
             command: Dataset::Build(args),
         } => {
             let mut args = config::resolve_build(
-                args,
+                *args,
                 matches
                     .subcommand_matches("dataset")
                     .and_then(|m| m.subcommand_matches("build"))
@@ -346,6 +358,9 @@ fn run(cli: Cli, ui: &ui::Ui, matches: &clap::ArgMatches) -> Result<()> {
         Command::Benchmark {
             format: BenchmarkFormat::Pdf(args),
         } => benchmark::run(args, ui)?,
+        Command::Dataset {
+            command: Dataset::Assemble(args),
+        } => mixed::assemble(args, ui)?,
     }
     Ok(())
 }

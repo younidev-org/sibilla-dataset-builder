@@ -1,0 +1,352 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 younidev-org.
+
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use sibilla_b_schema::{
+    mixed::{ClamavStatus, FormatId},
+    valid_sample_id,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{BufRead, BufReader},
+    path::{Component, Path, PathBuf},
+};
+
+#[derive(Debug)]
+pub(super) struct Request {
+    pub source: Input,
+    pub year: Option<u16>,
+    pub clamav_status: ClamavStatus,
+    pub label: Option<u8>,
+    pub label_source: Option<String>,
+    pub formats: BTreeSet<FormatId>,
+    pub occurrences: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Input {
+    pub path: PathBuf,
+    pub member: Option<Member>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Member {
+    pub name: String,
+    pub size: u64,
+}
+
+fn relative(path: &Path) -> bool {
+    !path.as_os_str().is_empty()
+        && path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RequestRow {
+    sample_id: String,
+    path: PathBuf,
+    label: Option<u8>,
+    label_source: Option<String>,
+    year: Option<u16>,
+    format_id: Option<FormatId>,
+    #[serde(default)]
+    occurrence_ids: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct BfsortQuery {
+    occurrences: usize,
+    unique_objects: usize,
+    rows: Vec<BfsortOccurrence>,
+}
+
+#[derive(Deserialize)]
+struct BfsortOccurrence {
+    sha256: String,
+    occurrence_id: String,
+    detection: BfsortDetection,
+}
+
+#[derive(Deserialize)]
+struct BfsortDetection {
+    detected_format: FormatId,
+}
+
+pub(super) fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
+    let mut requests = BTreeMap::new();
+    let mut occurrences = BTreeSet::new();
+    for (index, line) in BufReader::new(File::open(path)?).lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: RequestRow = serde_json::from_str(&line)
+            .with_context(|| format!("invalid request on line {}", index + 1))?;
+        ensure!(
+            valid_sample_id(&row.sample_id),
+            "invalid sample_id on line {}",
+            index + 1
+        );
+        ensure!(
+            row.label.is_none_or(|value| value <= 1),
+            "invalid label on line {}",
+            index + 1
+        );
+        ensure!(
+            relative(&row.path),
+            "request path must be relative to --root without traversal on line {}",
+            index + 1
+        );
+        for occurrence in &row.occurrence_ids {
+            ensure!(
+                !occurrence.is_empty() && occurrences.insert(occurrence.clone()),
+                "empty or duplicate occurrence_id"
+            );
+        }
+        ensure!(
+            row.year.is_none_or(valid_year),
+            "invalid year on request line {}",
+            index + 1
+        );
+        let request = Request {
+            source: Input {
+                path: root.join(row.path),
+                member: None,
+            },
+            year: row.year,
+            clamav_status: ClamavStatus::Unknown,
+            label: row.label,
+            label_source: row.label.and_then(|_| {
+                row.label_source
+                    .or_else(|| Some("requests_manifest".into()))
+            }),
+            formats: row.format_id.into_iter().collect(),
+            occurrences: row.occurrence_ids.len(),
+        };
+        ensure!(
+            requests.insert(row.sample_id, request).is_none(),
+            "duplicate sample_id on line {}",
+            index + 1
+        );
+    }
+    Ok(requests)
+}
+
+pub(super) fn bfsort_query(
+    path: &Path,
+    root: &Path,
+    label: Option<u8>,
+) -> Result<BTreeMap<String, Request>> {
+    let query: BfsortQuery = serde_json::from_reader(BufReader::new(File::open(path)?))
+        .context("expected a BFsort query JSON export with occurrence rows")?;
+    ensure!(
+        query.occurrences == query.rows.len(),
+        "BFsort occurrence count mismatch"
+    );
+    let mut requests = BTreeMap::new();
+    let mut occurrences = BTreeSet::new();
+    for row in query.rows {
+        ensure!(
+            valid_sample_id(&row.sha256),
+            "invalid BFsort object SHA-256"
+        );
+        ensure!(
+            valid_sample_id(&row.occurrence_id) && occurrences.insert(row.occurrence_id),
+            "invalid or repeated BFsort occurrence identity"
+        );
+        let request = requests
+            .entry(row.sha256.clone())
+            .or_insert_with(|| Request {
+                source: Input {
+                    path: root
+                        .join("objects")
+                        .join(&row.sha256[..2])
+                        .join(&row.sha256),
+                    member: None,
+                },
+                year: None,
+                clamav_status: ClamavStatus::Unknown,
+                label,
+                label_source: label.map(|_| "bfsort_query_cli_label".into()),
+                formats: BTreeSet::new(),
+                occurrences: 0,
+            });
+        request.occurrences += 1;
+        request.formats.insert(row.detection.detected_format);
+    }
+    ensure!(
+        requests.len() == query.unique_objects,
+        "BFsort unique object count mismatch"
+    );
+    Ok(requests)
+}
+
+fn valid_year(year: u16) -> bool {
+    (1900..=9999).contains(&year)
+}
+
+pub(super) fn corpus_format(format: FormatId) -> bool {
+    matches!(
+        format,
+        FormatId::Elf
+            | FormatId::Xls
+            | FormatId::Docx
+            | FormatId::Shell
+            | FormatId::Ppt
+            | FormatId::Pdf
+            | FormatId::Doc
+    )
+}
+
+const EXPORT_QUERY: &str = "
+PRAGMA trusted_schema=OFF;
+WITH provenance AS (
+    SELECT year, hash, count(*) AS occurrences, min(source_archive) AS source_archive
+    FROM occurrences GROUP BY year, hash
+)
+SELECT json_object(
+    'year', e.year, 'archive', e.archive_path, 'member', e.path,
+    'sample_id', e.sha256, 'size', e.size, 'format_id', e.detected_format,
+    'occurrences', coalesce(p.occurrences, 0),
+    'source_archive', CASE WHEN p.occurrences = 1 THEN p.source_archive END,
+    'original_entry_name', e.original_entry_name, 'mismatch_status', e.mismatch_status
+)
+FROM export_entries e LEFT JOIN provenance p ON p.year = e.year AND p.hash = e.sha256
+WHERE e.detected_format IN ('elf', 'xls', 'docx', 'shell', 'ppt', 'pdf', 'doc')
+ORDER BY e.year, e.archive_path, e.path";
+
+/// Freeze the relevant catalog projection of one read-only SQLite query.
+pub(super) fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
+    let database = database.canonicalize().context("resolve SQLite catalog")?;
+    ensure!(database.is_file(), "SQLite catalog must be a regular file");
+    let snapshot = File::create_new(destination)?;
+    let status = std::process::Command::new("sqlite3")
+        .args([
+            "-batch",
+            "-bail",
+            "-readonly",
+            "-safe",
+            "-noheader",
+            "-list",
+            "-init",
+            "/dev/null",
+        ])
+        .arg(database)
+        .arg(EXPORT_QUERY)
+        .stdin(std::process::Stdio::null())
+        .stdout(snapshot.try_clone()?)
+        .status()
+        .context("run sqlite3 to read the BFsort export catalog")?;
+    ensure!(
+        status.success(),
+        "could not query the BFsort export catalog"
+    );
+    snapshot.sync_all()?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct ExportEntry {
+    year: u16,
+    archive: PathBuf,
+    member: String,
+    sample_id: String,
+    size: u64,
+    format_id: FormatId,
+    occurrences: usize,
+}
+
+pub(super) fn archive_requests(
+    snapshot: &Path,
+    root: &Path,
+    label: Option<u8>,
+) -> Result<BTreeMap<String, Request>> {
+    let mut requests = BTreeMap::<String, Request>::new();
+    for (index, line) in BufReader::new(File::open(snapshot)?).lines().enumerate() {
+        let row: ExportEntry = serde_json::from_str(&line?)
+            .with_context(|| format!("invalid SQLite export row {}", index + 1))?;
+        ensure!(
+            valid_sample_id(&row.sample_id) && valid_year(row.year),
+            "invalid SHA-256 or export year"
+        );
+        ensure!(
+            relative(&row.archive)
+                && row
+                    .archive
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+                && relative(Path::new(&row.member))
+                && !row.member.contains(['\\', '\0']),
+            "invalid ZIP archive or member path in export catalog"
+        );
+        let request = requests.entry(row.sample_id).or_insert_with(|| Request {
+            source: Input {
+                path: root
+                    .join(format!("{}-malware-export", row.year))
+                    .join(row.archive),
+                member: Some(Member {
+                    name: row.member,
+                    size: row.size,
+                }),
+            },
+            year: Some(row.year),
+            clamav_status: ClamavStatus::Unknown,
+            label,
+            label_source: label.map(|_| "bfsort_sqlite_cli_label".into()),
+            formats: BTreeSet::new(),
+            occurrences: row.occurrences,
+        });
+        ensure!(
+            request
+                .source
+                .member
+                .as_ref()
+                .is_some_and(|m| m.size == row.size),
+            "inconsistent size for the same SHA-256"
+        );
+        request.formats.insert(row.format_id);
+    }
+    Ok(requests)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Scan {
+    sample_id: String,
+    status: ClamavStatus,
+}
+
+pub(super) fn attach_clamav(
+    snapshot: &Path,
+    requests: &mut BTreeMap<String, Request>,
+) -> Result<usize> {
+    let mut seen = BTreeSet::new();
+    let mut unmatched = 0;
+    for (index, line) in BufReader::new(File::open(snapshot)?).lines().enumerate() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let scan: Scan = serde_json::from_str(&line)
+            .with_context(|| format!("invalid ClamAV record on line {}", index + 1))?;
+        ensure!(
+            valid_sample_id(&scan.sample_id),
+            "invalid ClamAV sample_id on line {}",
+            index + 1
+        );
+        ensure!(
+            seen.insert(scan.sample_id.clone()),
+            "duplicate ClamAV verdict for a sample"
+        );
+        if let Some(request) = requests.get_mut(&scan.sample_id) {
+            request.clamav_status = scan.status;
+        } else {
+            unmatched += 1;
+        }
+    }
+    Ok(unmatched)
+}

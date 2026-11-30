@@ -2,6 +2,8 @@
 // Copyright (c) 2026 younidev-org.
 
 //! Fixed typed tables and atomic publication. No partially written final outputs.
+pub mod mixed;
+pub mod publish;
 pub mod quality;
 pub mod registry;
 use anyhow::{Context, Result, bail};
@@ -407,7 +409,11 @@ pub fn write_with_format(
             writer.flush()?;
         }
         "parquet" => {
-            let mut writer = ArrowWriter::try_new(temporary.as_file_mut(), schema.clone(), None)?;
+            let properties = parquet::file::properties::WriterProperties::builder()
+                .set_max_row_group_row_count(Some(4096))
+                .build();
+            let mut writer =
+                ArrowWriter::try_new(temporary.as_file_mut(), schema.clone(), Some(properties))?;
             let mut buffer = Vec::with_capacity(512);
             for row in rows {
                 let row = row?;
@@ -478,57 +484,84 @@ pub fn read(
             accept(row)?;
         }
     } else {
-        let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
-        if reader.schema() != &schema {
-            bail!("incompatible Parquet schema");
-        }
-        for batch in reader.build()? {
-            let batch = batch?;
-            for i in 0..batch.num_rows() {
-                let mut row = Row::new();
-                for (field, array) in schema.fields().iter().zip(batch.columns()) {
-                    let value = if array.is_null(i) {
-                        Value::Null
-                    } else {
-                        match field.data_type() {
-                            DataType::Int64 => Value::from(
-                                array
-                                    .as_any()
-                                    .downcast_ref::<Int64Array>()
-                                    .context("integer column")?
-                                    .value(i),
-                            ),
-                            DataType::Float64 => finite(
-                                array
-                                    .as_any()
-                                    .downcast_ref::<Float64Array>()
-                                    .context("float column")?
-                                    .value(i),
-                            )?,
-                            DataType::Boolean => Value::from(
-                                array
-                                    .as_any()
-                                    .downcast_ref::<BooleanArray>()
-                                    .context("boolean column")?
-                                    .value(i),
-                            ),
-                            _ => Value::from(
-                                array
-                                    .as_any()
-                                    .downcast_ref::<StringArray>()
-                                    .context("string column")?
-                                    .value(i),
-                            ),
-                        }
-                    };
-                    row.insert(field.name().clone(), value);
-                }
-                accept(row)?;
-            }
+        for row in parquet_rows(path, schema)? {
+            accept(row?)?;
         }
     }
     Ok(())
 }
+/// Stream a typed Parquet table in physical row order.
+pub fn parquet_rows(
+    path: &Path,
+    schema: Arc<Schema>,
+) -> Result<impl Iterator<Item = Result<Row>> + use<>> {
+    let reader = ParquetRecordBatchReaderBuilder::try_new(File::open(path)?)?;
+    if reader.schema() != &schema {
+        bail!("incompatible Parquet schema");
+    }
+    let mut batches = reader.build()?;
+    let mut current: Option<(RecordBatch, usize)> = None;
+    Ok(std::iter::from_fn(move || {
+        loop {
+            if let Some((batch, index)) = &mut current
+                && *index < batch.num_rows()
+            {
+                let row = read_batch_row(&schema, batch, *index);
+                *index += 1;
+                return Some(row);
+            }
+            current = match batches.next()? {
+                Ok(batch) => Some((batch, 0)),
+                Err(error) => return Some(Err(error.into())),
+            };
+        }
+    }))
+}
+
+fn read_batch_row(schema: &Schema, batch: &RecordBatch, index: usize) -> Result<Row> {
+    let mut row = Row::new();
+    for (field, array) in schema.fields().iter().zip(batch.columns()) {
+        let value = if array.is_null(index) {
+            Value::Null
+        } else {
+            match field.data_type() {
+                DataType::Int64 => Value::from(
+                    array
+                        .as_any()
+                        .downcast_ref::<Int64Array>()
+                        .context("integer column")?
+                        .value(index),
+                ),
+                DataType::Float64 => finite(
+                    array
+                        .as_any()
+                        .downcast_ref::<Float64Array>()
+                        .context("float column")?
+                        .value(index),
+                )?,
+                DataType::Boolean => Value::from(
+                    array
+                        .as_any()
+                        .downcast_ref::<BooleanArray>()
+                        .context("boolean column")?
+                        .value(index),
+                ),
+                DataType::Utf8 => Value::from(
+                    array
+                        .as_any()
+                        .downcast_ref::<StringArray>()
+                        .context("string column")?
+                        .value(index),
+                ),
+                _ => bail!("unsupported table column type"),
+            }
+        };
+        row.insert(field.name().clone(), value);
+    }
+    validate(schema, &row)?;
+    Ok(row)
+}
+
 /// Flatten selected measurements while keeping identity, provenance, and quality auditable.
 /// Typed extractor placeholders for disabled groups become null only at this table boundary.
 pub fn row_selected(

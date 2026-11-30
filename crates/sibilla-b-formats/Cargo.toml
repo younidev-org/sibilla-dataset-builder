@@ -1,0 +1,19 @@
+[package]
+name = "sibilla-b-formats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sibilla-b-schema = { path = "../sibilla-b-schema" }
+sibilla-b-common-features = { path = "../sibilla-b-common-features" }
+sibilla-b-pdf = { path = "../sibilla-b-pdf" }
+infer = { version = "=0.22.0", default-features = false }
+object = { version = "=0.39.1", default-features = false, features = ["read_core", "std", "elf", "pe", "macho"] }
+cfb = "=0.14.0"
+zip = { version = "=9.1.3", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+quick-xml = "=0.42.0"
+encoding_rs = "0.8"
+png = "0.18"
+jpeg-decoder = { version = "0.3", default-features = false }

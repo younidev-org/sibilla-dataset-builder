@@ -7,12 +7,20 @@
 //! Optional measurements distinguish unavailable values (`None`) from measured zeros.
 //! Coverage/status fields describe analysis completeness, not a malware verdict.
 //! Changing field types, meanings, or the exported column set requires a schema version bump.
+pub mod mixed;
 pub mod profile;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// Exported measurement contract; readers and builders reject incompatible tables.
 pub const SCHEMA_VERSION: &str = "pdf-v5";
+
+pub fn valid_sample_id(value: &str) -> bool {
+    value.len() == 64
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+}
 /// Whole-file byte measurements, available independently of successful PDF parsing.
 /// Ratios are fractions in 0..=1; entropy uses bits per byte.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

@@ -2,6 +2,7 @@
 // Copyright (c) 2026 younidev-org.
 
 //! Exact deduplication and deterministic, group-aware dataset assembly.
+pub mod mixed;
 pub mod projection;
 use anyhow::{Context, Result, bail};
 use arrow_schema::{DataType, Field, Schema};
@@ -10,7 +11,6 @@ use sha2::{Digest, Sha256};
 use sibilla_b_output::{Row, extraction_schema};
 use std::{
     collections::{BTreeMap, BTreeSet},
-    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -60,11 +60,7 @@ impl Samples {
             self.excluded += 1;
             return Ok(());
         };
-        if id.len() != 64
-            || !id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
+        if !sibilla_b_schema::valid_sample_id(&id) {
             bail!("invalid SHA-256 identity");
         }
         if let Some(previous) = self.labels.insert(id.clone(), label)
@@ -317,12 +313,7 @@ pub fn build_configured(
         );
     }
     let assignments = assign(&samples.rows, group, split, seed)?;
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    std::fs::create_dir_all(parent)?;
-    let staging = tempfile::tempdir_in(parent)?;
+    let staging = sibilla_b_output::publish::new_directory(output)?;
     let root = staging.path();
     let projection = projection::learn_projection(
         samples.records().filter_map(|row| match row {
@@ -397,17 +388,7 @@ pub fn build_configured(
         "splits/test.parquet",
         "report.json",
     ] {
-        let mut file = std::fs::File::open(root.join(path))?;
-        let mut hash = Sha256::new();
-        let mut bytes = [0; 65536];
-        loop {
-            let n = file.read(&mut bytes)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&bytes[..n]);
-        }
-        hashes.insert(path, format!("{:x}", hash.finalize()));
+        hashes.insert(path, sibilla_b_output::publish::sha256(&root.join(path))?);
     }
     write_synced(
         root.join("dataset_metadata.json"),
@@ -415,26 +396,7 @@ pub fn build_configured(
             &json!({"schema":sibilla_b_schema::SCHEMA_VERSION,"extractor_version":env!("CARGO_PKG_VERSION"),"seed":seed,"split":split,"group_column":group,"artifact_sha256":hashes,"extraction_profile":expected_profile,"stream_mode":samples.stream_mode,"image_decode_enabled":samples.image_policy,"strategy":"seeded group allocation with label balancing","identity_column":"sample_id is a join key; remove before training"}),
         )?,
     )?;
-    std::fs::File::open(root)?.sync_all()?;
-    // Linux no-replace rename keeps a concurrent creator's directory intact.
-    use std::os::unix::ffi::OsStrExt;
-    let from = std::ffi::CString::new(root.as_os_str().as_bytes())?;
-    let to = std::ffi::CString::new(output.as_os_str().as_bytes())?;
-    if unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
-            from.as_ptr(),
-            libc::AT_FDCWD,
-            to.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    } != 0
-    {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    let _ = staging.keep();
-    std::fs::File::open(parent)?.sync_all()?;
-    Ok(())
+    sibilla_b_output::publish::directory(staging, output)
 }
 /// Write deterministic feature tables with bounded fan-out and count nulls in the same read pass.
 fn write_tables(

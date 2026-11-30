@@ -533,7 +533,7 @@ pub fn command(command: ConfigCommand) -> Result<()> {
                     command: crate::Dataset::Build(args),
                 } => {
                     resolve_build(
-                        args,
+                        *args,
                         m.subcommand_matches("dataset")
                             .unwrap()
                             .subcommand_matches("build")
@@ -559,6 +559,7 @@ pub fn presentation(cli: &mut crate::Cli, m: &ArgMatches) -> Result<()> {
                 Some(crate::Format::Pdf(a)) => {
                     (a.config.as_ref(), root.subcommand_matches("pdf").unwrap())
                 }
+                Some(crate::Format::Mixed(_)) => (None, root.subcommand_matches("mixed").unwrap()),
                 None => (args.config.as_ref(), root),
             }
         }

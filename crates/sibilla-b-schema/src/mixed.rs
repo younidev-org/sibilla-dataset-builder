@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (c) 2026 younidev-org.
+
+//! Registry and typed observations for mixed-format base packages.
+use crate::{CommonFeatures, PdfFeatures, Status};
+use serde::{Deserialize, Serialize};
+
+pub const LEGACY_CONTRACT: &str = "sibilla-base-v1";
+pub const CONTRACT: &str = "sibilla-base-v2";
+pub const REGISTRY: &str = "sibilla-formats-v1";
+pub const DETECTOR: &str = "sibilla-content-v1";
+pub const COMMON_SCHEMA: &str = "common-v1";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Adapter {
+    Pdf,
+    Binary,
+    Zip,
+    Compound,
+    Script,
+    Image,
+}
+
+macro_rules! registry {
+    ($($variant:ident => $id:literal, $family:literal, $schema:expr, $adapter:expr;)*) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+        pub enum FormatId {
+            $(#[serde(rename = $id)] $variant,)*
+        }
+
+        impl FormatId {
+            pub const ALL: &[Self] = &[$(Self::$variant,)*];
+            pub const fn id(self) -> &'static str {
+                match self { $(Self::$variant => $id,)* }
+            }
+            pub const fn family(self) -> &'static str {
+                match self { $(Self::$variant => $family,)* }
+            }
+            pub const fn schema(self) -> Option<&'static str> {
+                match self { $(Self::$variant => $schema,)* }
+            }
+            pub const fn adapter(self) -> Option<Adapter> {
+                match self { $(Self::$variant => $adapter,)* }
+            }
+            pub fn from_id(id: &str) -> Option<Self> {
+                match id { $($id => Some(Self::$variant),)* _ => None }
+            }
+        }
+    };
+}
+
+use Adapter::*;
+registry! {
+    NotEvaluated => "not_evaluated", "unknown", None, None;
+    Unknown => "unknown", "unknown", None, None;
+    Ambiguous => "ambiguous", "ambiguous", None, None;
+    Pe => "pe", "executable", Some("pe-v1"), Some(Binary);
+    Elf => "elf", "executable", Some("elf-v1"), Some(Binary);
+    Macho => "macho", "executable", Some("macho-v1"), Some(Binary);
+    Pdf => "pdf", "document", Some(crate::SCHEMA_VERSION), Some(Pdf);
+    Rtf => "rtf", "document", None, None;
+    Cfb => "cfb", "document", Some("cfb-directory-v1"), Some(Compound);
+    Docx => "docx", "document", Some("ooxml-package-v1"), Some(Zip);
+    Xlsx => "xlsx", "document", Some("ooxml-package-v1"), Some(Zip);
+    Pptx => "pptx", "document", Some("ooxml-package-v1"), Some(Zip);
+    Javascript => "javascript", "script", Some("script-text-v1"), Some(Script);
+    Powershell => "powershell", "script", Some("script-text-v1"), Some(Script);
+    Python => "python", "script", Some("script-text-v1"), Some(Script);
+    Shell => "shell", "script", Some("script-text-v1"), Some(Script);
+    Batch => "batch", "script", Some("script-text-v1"), Some(Script);
+    Html => "html", "document", None, None;
+    Xml => "xml", "document", None, None;
+    Json => "json", "text", None, None;
+    Text => "text", "text", None, None;
+    Zip => "zip", "archive", Some("zip-directory-v1"), Some(Zip);
+    Rar => "rar", "archive", None, None;
+    SevenZip => "7z", "archive", None, None;
+    Tar => "tar", "archive", None, None;
+    Gzip => "gzip", "archive", None, None;
+    Bzip2 => "bzip2", "archive", None, None;
+    Xz => "xz", "archive", None, None;
+    Jar => "jar", "package", Some("zip-directory-v1"), Some(Zip);
+    Apk => "apk", "package", Some("zip-directory-v1"), Some(Zip);
+    Png => "png", "image", Some("png-header-v1"), Some(Image);
+    Jpeg => "jpeg", "image", Some("jpeg-header-v1"), Some(Image);
+    Gif => "gif", "image", None, None;
+    Webp => "webp", "image", None, None;
+    Bmp => "bmp", "image", None, None;
+    Tiff => "tiff", "image", None, None;
+    Sqlite => "sqlite", "database", None, None;
+    Wasm => "wasm", "executable", None, None;
+    Dex => "dex", "executable", None, None;
+    JavaClass => "java_class", "executable", None, None;
+    Cab => "cab", "archive", None, None;
+    Zstd => "zstd", "archive", None, None;
+    Lz4 => "lz4", "archive", None, None;
+    Ar => "ar", "archive", None, None;
+    Swf => "swf", "document", None, None;
+    Lnk => "lnk", "document", None, None;
+    Doc => "doc", "document", Some("cfb-directory-v1"), Some(Compound);
+    Xls => "xls", "document", Some("cfb-directory-v1"), Some(Compound);
+    Ppt => "ppt", "document", Some("cfb-directory-v1"), Some(Compound);
+    Msi => "msi", "package", Some("cfb-directory-v1"), Some(Compound);
+}
+
+impl FormatId {
+    pub fn is_concrete(self) -> bool {
+        !matches!(self, Self::Unknown | Self::Ambiguous | Self::NotEvaluated)
+    }
+}
+
+/// Adapter measurements and their column units have one declaration.
+macro_rules! features {
+    ($($name:ident { $($field:ident : $unit:literal),* $(,)? })*) => {
+        $(
+            #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+            pub struct $name { $(pub $field: Option<u64>,)* }
+
+            impl $name {
+                pub const COLUMNS: &[(&str, &str)] = &[$((stringify!($field), $unit),)*];
+            }
+        )*
+
+        #[derive(Debug, Clone, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum Measurements {
+            $($name($name),)*
+        }
+    };
+}
+
+features! {
+    BinaryFeatures {
+        bits: "bits",
+        little_endian: "indicator",
+        architecture_count: "count",
+        section_count: "count",
+        segment_count: "count",
+        symbol_count: "count",
+        import_count: "count",
+        export_count: "count",
+        file_backed_section_bytes: "bytes",
+        max_section_size: "bytes",
+    }
+    ZipFeatures {
+        entry_count: "count",
+        directory_count: "count",
+        encrypted_entry_count: "count",
+        declared_compressed_bytes: "bytes",
+        declared_uncompressed_bytes: "bytes",
+        max_declared_member_size: "bytes",
+        macro_part_count: "count",
+        embedded_part_count: "count",
+        relationship_part_count: "count",
+        external_relationship_count: "count",
+    }
+    CompoundFeatures {
+        storage_count: "count",
+        stream_count: "count",
+        declared_stream_bytes: "bytes",
+        max_declared_stream_size: "bytes",
+        vba_storage_count: "count",
+        embedded_object_storage_count: "count",
+        encrypted_package_stream_count: "count",
+    }
+    ScriptFeatures {
+        line_count: "count",
+        max_line_characters: "characters",
+        nonempty_line_count: "count",
+        character_count: "characters",
+    }
+    ImageFeatures {
+        width: "pixels",
+        height: "pixels",
+        components: "count",
+        bits_per_component: "bits",
+    }
+}
+
+impl Adapter {
+    pub fn columns(self) -> &'static [(&'static str, &'static str)] {
+        match self {
+            Pdf => &[],
+            Binary => BinaryFeatures::COLUMNS,
+            Zip => ZipFeatures::COLUMNS,
+            Compound => CompoundFeatures::COLUMNS,
+            Script => ScriptFeatures::COLUMNS,
+            Image => ImageFeatures::COLUMNS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Resolution {
+    pub format: FormatId,
+    pub local_candidates: Vec<FormatId>,
+    pub mime_type: Option<String>,
+    pub evidence: Vec<String>,
+}
+
+impl Default for Resolution {
+    fn default() -> Self {
+        Self {
+            format: FormatId::NotEvaluated,
+            local_candidates: Vec::new(),
+            mime_type: None,
+            evidence: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Observation {
+    pub resolution: Resolution,
+    pub status: Status,
+    pub failure_stage: Option<String>,
+    pub reason: Option<String>,
+    pub common: Option<CommonFeatures>,
+    pub pdf: Option<Box<PdfFeatures>>,
+    pub measurements: Option<Measurements>,
+}
+
+impl Observation {
+    pub fn failed(status: Status, stage: &str, reason: &str) -> Self {
+        Self {
+            resolution: Resolution::default(),
+            status,
+            failure_stage: Some(stage.into()),
+            reason: Some(reason.into()),
+            common: None,
+            pdf: None,
+            measurements: None,
+        }
+    }
+
+    pub fn usable(&self) -> bool {
+        matches!(self.status, Status::Success | Status::Partial) && self.common.is_some()
+    }
+
+    pub fn view(&self) -> Option<FormatId> {
+        let format = self.resolution.format;
+        format.adapter().map(|_| format)
+    }
+}
+
+/// Outcome from the baseline scanner, separate from the dataset class.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClamavStatus {
+    Detected,
+    NoDetection,
+    Error,
+    #[default]
+    Unknown,
+}
+
+impl ClamavStatus {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Detected => "detected",
+            Self::NoDetection => "no_detection",
+            Self::Error => "error",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn is_detected(self) -> Option<bool> {
+        match self {
+            Self::Detected => Some(true),
+            Self::NoDetection => Some(false),
+            Self::Error | Self::Unknown => None,
+        }
+    }
+}

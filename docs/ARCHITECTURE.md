@@ -2,7 +2,7 @@
 
 [< Back to Sibilla Dataset Builder](../README.md) • [Documentation Hub](README.md)
 
-Contributor reference. For commands, start with [CLI usage](USAGE.md).
+Contributor reference. For commands, see [CLI usage](USAGE.md) or [mixed-format extraction](MIXED_FORMATS.md).
 
 ## Crate responsibilities
 
@@ -11,10 +11,11 @@ Contributor reference. For commands, start with [CLI usage](USAGE.md).
 | `sibilla-b-cli` | Commands, presentation, user labels |
 | `sibilla-b-core` | Worker processes, restrictions, supervision, JSON protocol |
 | `sibilla-b-common-features` | Shared byte statistics |
-| `sibilla-b-pdf` | Static PDF parsing; bytes and limits only |
-| `sibilla-b-schema` | Versioned typed records |
+| `sibilla-b-pdf` | Static PDF parsing from bytes and limits |
+| `sibilla-b-formats` | Content routing and library-backed format adapters |
+| `sibilla-b-schema` | Versioned typed records, format registry, and measurement declarations |
 | `sibilla-b-output` | Typed CSV/Arrow/Parquet tables and atomic publication |
-| `sibilla-b-dataset` | Table validation, deduplication, grouped splits |
+| `sibilla-b-dataset` | Table validation, deduplication, grouped and frozen splits |
 
 ## Processing and storage
 
@@ -25,6 +26,8 @@ Contributor reference. For commands, start with [CLI usage](USAGE.md).
 - Parquet batches contain at most 512 rows.
 - Full feature rows spool to disk; paths and identity/group maps remain in RAM.
 - External manifests and sorting are still needed for million-file scale.
+
+The mixed pipeline reads hash-keyed requests, checks content identity in workers, and writes a sorted outcome ledger. A bounded result queue per worker and disk spools feed per-format features and masks. Package metadata includes the input snapshot and extraction policy fingerprints. Frozen split assembly validates the package and joins by SHA-256 without rereading input samples.
 
 ## Boundaries
 

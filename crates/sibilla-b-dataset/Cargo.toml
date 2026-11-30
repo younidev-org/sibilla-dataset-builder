@@ -14,4 +14,3 @@ sibilla-b-output = { path = "../sibilla-b-output" }
 arrow-schema = "60"
 sha2.workspace = true
 tempfile = "3"
-libc = "0.2"
