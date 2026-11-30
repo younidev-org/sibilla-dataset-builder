@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use sibilla_b_schema::CommonFeatures;
 const BLOCK_SIZE: usize = 4096;
 /// Compute normalized byte frequencies, using zeros for empty input.
-fn histogram(bytes: &[u8]) -> Vec<f64> {
-    let mut counts = vec![0.0; 256];
+fn histogram(bytes: &[u8]) -> [f64; 256] {
+    let mut counts = [0.0; 256];
     for &b in bytes {
         counts[b as usize] += 1.0;
     }
@@ -46,17 +46,14 @@ pub fn extract_selected(
     {
         histogram(bytes)
     } else {
-        vec![0.0; 256]
+        [0.0; 256]
     };
     let entropy_bytes = if selection.enabled("common.entropy") {
         bytes
     } else {
         &[]
     };
-    let blocks: Vec<_> = entropy_bytes
-        .chunks(BLOCK_SIZE)
-        .map(|b| entropy(&histogram(b)))
-        .collect();
+    let blocks: Vec<_> = entropy_bytes.chunks(BLOCK_SIZE).map(byte_entropy).collect();
     let n = blocks.len().max(1) as f64;
     let mean = blocks.iter().sum::<f64>() / n;
     let ratio_bytes = if selection.enabled("common.size") {
@@ -82,7 +79,7 @@ pub fn extract_selected(
                 .filter(|&&b| (32..=126).contains(&b))
                 .count(),
         ),
-        byte_histogram: hist,
+        byte_histogram: hist.to_vec(),
     }
 }
 

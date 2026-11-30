@@ -13,6 +13,7 @@ use sibilla_b_schema::{
     mixed::{Adapter, FormatId, Measurements, Observation, Resolution},
 };
 
+/// Resolve a format using content and catalog evidence, then collect static observations.
 pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observation {
     let magic = infer::get(bytes);
     let mut local = Vec::new();
@@ -183,6 +184,7 @@ struct Parsed {
 }
 
 impl Parsed {
+    /// Build a parser result with no measurements and a diagnostic reason.
     fn unavailable(reason: &'static str) -> Self {
         Self {
             measurements: None,
@@ -190,6 +192,7 @@ impl Parsed {
         }
     }
 
+    /// Build a parser result with observations and an optional partial-result reason.
     fn measured(measurements: Measurements, reason: Option<&'static str>) -> Self {
         Self {
             measurements: Some(measurements),

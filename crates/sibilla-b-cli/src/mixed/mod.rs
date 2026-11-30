@@ -3,20 +3,19 @@
 
 mod archive;
 mod catalog;
+mod worker;
 use anyhow::{Context, Result, ensure};
 use catalog::Request;
 use clap::Args;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use sibilla_b_core::Worker;
 use sibilla_b_output::{
     Row,
-    mixed::{BaseMetadata, View, ViewRow, ledger_schema, mask_schema, profile},
+    mixed::{BaseMetadata, View, ViewRow, mask_schema, profile},
     publish, registry,
 };
 use sibilla_b_schema::{
-    Limits, Status, StreamMode,
+    Limits, StreamMode,
     mixed::{COMMON_SCHEMA, CONTRACT, DETECTOR, FormatId, Observation, REGISTRY},
 };
 use std::{
@@ -24,9 +23,9 @@ use std::{
     fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
     path::{Path, PathBuf},
-    sync::mpsc,
-    time::Instant,
 };
+use worker::visit_observations;
+pub(crate) use worker::worker;
 
 const MIB: u64 = 1024 * 1024;
 
@@ -100,6 +99,7 @@ struct Policy {
 }
 
 impl Policy {
+    /// Convert CLI budgets and decoding settings into a worker extraction profile.
     fn limits(&self) -> Result<Limits> {
         let decoded = self.stream_mode == "decoded";
         ensure!(
@@ -143,6 +143,7 @@ pub struct AssembleArgs {
     output: PathBuf,
 }
 
+/// Publish frozen or year-based splits for a validated base package.
 pub fn assemble(args: AssembleArgs, ui: &crate::ui::Ui) -> Result<()> {
     let progress = ui.progress("Validating base package and split assignments", None);
     if let Some(assignments) = args.assignments {
@@ -163,6 +164,7 @@ pub fn assemble(args: AssembleArgs, ui: &crate::ui::Ui) -> Result<()> {
     Ok(())
 }
 
+/// Print the format registry or the columns for the selected feature profile.
 pub fn schema(args: SchemaArgs) -> Result<()> {
     let limits = args.policy.limits()?;
     let document = if let Some(name) = args.format {
@@ -189,41 +191,7 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
     Ok(())
 }
 
-#[derive(Serialize, Deserialize)]
-struct Job {
-    sample_id: String,
-    input: catalog::Input,
-    password_file: Option<PathBuf>,
-    formats: Vec<FormatId>,
-    limits: Limits,
-}
-
-pub fn worker() -> Result<()> {
-    let mut reader = archive::Reader::default();
-    sibilla_b_core::serve_jobs(|job: Job| {
-        sibilla_b_core::set_cpu_budget(job.limits.timeout_seconds)?;
-        let bytes = match reader.read(
-            &job.input,
-            job.password_file.as_deref(),
-            job.limits.max_size_bytes,
-        ) {
-            Ok(bytes) => bytes,
-            Err(reason) => return Ok(Observation::failed(Status::Rejected, "read", reason)),
-        };
-        if bytes.len() as u64 > job.limits.max_size_bytes {
-            return Ok(Observation::failed(Status::Rejected, "read", "size_limit"));
-        }
-        if format!("{:x}", Sha256::digest(&bytes)) != job.sample_id {
-            return Ok(Observation::failed(
-                Status::Rejected,
-                "identity",
-                "sample_id_mismatch",
-            ));
-        }
-        Ok(sibilla_b_formats::observe(&bytes, &job.formats, job.limits))
-    })
-}
-
+/// Resolve the input snapshot, extract observations, and publish the base package.
 pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
     let limits = args.policy.limits()?;
     let input_root = args.root.canonicalize().context("resolve sample root")?;
@@ -396,10 +364,7 @@ pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
             catalog_kind: kind.into(),
             common_schema_id: COMMON_SCHEMA.into(),
             limits,
-            extraction_profile_sha256: crate::config::fingerprint(&profile(
-                limits,
-                extractor_version,
-            ))?,
+            extraction_profile_sha256: publish::fingerprint(&profile(limits, extractor_version))?,
             requested_identities: requests.len(),
             views: metadata,
             artifact_sha256: artifacts,
@@ -425,6 +390,7 @@ struct Coverage {
 }
 
 impl Coverage {
+    /// Aggregate extraction, label, and scanner coverage for one outcome.
     fn observe(&mut self, request: &Request, outcome: &str, usable: bool) {
         self.requested += 1;
         self.usable += usize::from(usable);
@@ -442,6 +408,7 @@ impl Coverage {
     }
 }
 
+/// Copy a regular input manifest into the staged, durable snapshot.
 fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
     let mut source = File::open(source)?;
     ensure!(
@@ -454,82 +421,7 @@ fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn visit_observations(
-    requests: &[(String, Request)],
-    workers: usize,
-    limits: Limits,
-    password_file: Option<&Path>,
-    mut visit: impl FnMut(&str, &Request, Observation, u64) -> Result<Row>,
-    ledger: &Path,
-) -> Result<()> {
-    let workers = workers.min(requests.len());
-    let executable = std::env::current_exe()?;
-    std::thread::scope(|scope| {
-        let mut receivers = Vec::with_capacity(workers);
-        for index in 0..workers {
-            let (tx, rx) = mpsc::sync_channel(2);
-            receivers.push(rx);
-            let executable = &executable;
-            scope.spawn(move || {
-                let mut worker = None;
-                for (id, request) in requests.iter().skip(index).step_by(workers) {
-                    if crate::interrupt::requested() {
-                        break;
-                    }
-                    let started = Instant::now();
-                    let result =
-                        extract_one(&mut worker, executable, id, request, limits, password_file);
-                    if tx
-                        .send((result, started.elapsed().as_millis() as u64))
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            });
-        }
-        sibilla_b_output::write(
-            ledger,
-            ledger_schema(),
-            requests.iter().enumerate().map(|(index, (id, request))| {
-                let result = receivers[index % workers].recv();
-                crate::interrupt::check()?;
-                let (observation, duration) = result.context("worker results missing")?;
-                visit(id, request, observation?, duration)
-            }),
-        )
-    })
-}
-
-fn extract_one(
-    worker: &mut Option<Worker<Observation>>,
-    executable: &Path,
-    id: &str,
-    request: &Request,
-    limits: Limits,
-    password_file: Option<&Path>,
-) -> Result<Observation> {
-    if worker.is_none() {
-        *worker = Some(Worker::start_for(executable, "mixed-worker")?);
-    }
-    let job = Job {
-        sample_id: id.into(),
-        input: request.source.clone(),
-        password_file: password_file.map(Path::to_path_buf),
-        formats: request.formats.iter().copied().collect(),
-        limits,
-    };
-    let active = worker.as_mut().context("worker unavailable")?;
-    match active.submit(&job, limits.timeout_seconds) {
-        Ok(result) => Ok(result),
-        Err(failure) => {
-            *worker = None;
-            let (status, reason) = failure.outcome();
-            Ok(Observation::failed(status, "worker", reason))
-        }
-    }
-}
-
+/// Build the outcome row separately from model feature values.
 fn ledger_row(
     id: &str,
     request: &Request,
@@ -618,6 +510,7 @@ struct Spool {
 }
 
 impl Spool {
+    /// Open a scratch spool for one feature schema.
     fn new(directory: &Path, view: View) -> Result<Self> {
         let path = directory.join(view.name());
         let writer = BufWriter::new(File::create_new(&path)?);
@@ -629,6 +522,7 @@ impl Spool {
         })
     }
 
+    /// Serialize one feature row and its masks to the spool.
     fn push(&mut self, id: &str, observation: Observation) -> Result<()> {
         let row = self.view.row(id, observation)?;
         serde_json::to_writer(&mut self.writer, &row)?;
@@ -637,6 +531,7 @@ impl Spool {
         Ok(())
     }
 
+    /// Stream a completed spool into its feature and mask Parquet tables.
     fn publish(
         mut self,
         values: &Path,

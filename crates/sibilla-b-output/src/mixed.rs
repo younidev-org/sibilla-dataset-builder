@@ -55,11 +55,13 @@ pub struct View {
 }
 
 impl View {
+    /// Build a feature view for the current schema of a resolved format.
     pub fn new(format: Option<FormatId>, limits: Limits, registry: &[FeatureDescriptor]) -> Self {
         let schema_id = format.and_then(FormatId::schema).unwrap_or(COMMON_SCHEMA);
         Self::build(format, limits, registry, schema_id)
     }
 
+    /// Resolve a supported current or historical feature schema.
     pub fn for_schema(
         format: Option<FormatId>,
         limits: Limits,
@@ -84,6 +86,7 @@ impl View {
         Ok(Self::build(format, limits, registry, schema_id))
     }
 
+    /// Select the ordered typed columns for a versioned view and extraction profile.
     fn build(
         format: Option<FormatId>,
         limits: Limits,
@@ -161,14 +164,17 @@ impl View {
         }
     }
 
+    /// Return the stable feature view name used in artifact paths.
     pub fn name(&self) -> &'static str {
         self.format.map_or("common", FormatId::id)
     }
 
+    /// Return the version identifier of the selected feature schema.
     pub fn schema_id(&self) -> &'static str {
         self.schema_id
     }
 
+    /// Describe the physical view, including ordered columns and row count.
     pub fn metadata(&self, rows: usize) -> ViewMetadata {
         ViewMetadata {
             format: self.format,
@@ -182,6 +188,7 @@ impl View {
         }
     }
 
+    /// Build the Arrow schema in the same order as the feature metadata.
     pub fn schema(&self) -> Arc<Schema> {
         Arc::new(Schema::new(
             std::iter::once(id())
@@ -190,6 +197,7 @@ impl View {
         ))
     }
 
+    /// Combine available observations with explicit applicability and observation masks.
     pub fn row(&self, sample_id: &str, observation: Observation) -> Result<ViewRow> {
         let adapter = match observation.measurements {
             Some(measurements) => serde_json::to_value(measurements)?
@@ -240,6 +248,7 @@ impl View {
         })
     }
 
+    /// Check mask width and ensure the mask bits agree with declared applicability and supplied values.
     pub fn validate_masks(&self, values: &Row, applicable: &str, observed: &str) -> Result<()> {
         ensure!(
             applicable.len() == self.fields.len() && observed.len() == self.fields.len(),
@@ -272,6 +281,7 @@ impl View {
     }
 }
 
+/// Identify package measurements specific to Office Open XML files.
 fn is_ooxml_field(name: &str) -> bool {
     matches!(
         name,
@@ -282,6 +292,7 @@ fn is_ooxml_field(name: &str) -> bool {
     )
 }
 
+/// Determine whether a PDF measurement is supported by the selected decode policy.
 fn pdf_applicable(id: &str, limits: Limits) -> bool {
     let Some(field) = id.strip_prefix("pdf.") else {
         return true;
@@ -330,6 +341,7 @@ pub struct ViewRow {
 }
 
 impl ViewRow {
+    /// Project a feature observation into its sample key and two mask columns.
     pub fn masks(self) -> Result<Row> {
         Ok(Row::from([
             (
@@ -345,10 +357,12 @@ impl ViewRow {
     }
 }
 
+/// Declare a required sample identity column for relational joins.
 fn id() -> Field {
     Field::new("sample_id", DataType::Utf8, false)
 }
 
+/// Declare the typed layout of the applicability and observation table.
 pub fn mask_schema() -> Arc<Schema> {
     Arc::new(Schema::new(vec![
         id(),
@@ -357,10 +371,12 @@ pub fn mask_schema() -> Arc<Schema> {
     ]))
 }
 
+/// Return the current outcome ledger schema.
 pub fn ledger_schema() -> Arc<Schema> {
     ledger_schema_for(sibilla_b_schema::mixed::CONTRACT)
 }
 
+/// Return the outcome ledger layout for a supported base contract.
 pub fn ledger_schema_for(contract: &str) -> Arc<Schema> {
     let mut fields = vec![
         id(),
@@ -401,6 +417,7 @@ pub fn profile(limits: Limits, extractor_version: &str) -> Value {
     profile_for(limits, extractor_version, sibilla_b_schema::mixed::CONTRACT)
 }
 
+/// Serialize a versioned observation policy for hashing and validation.
 pub fn profile_for(limits: Limits, extractor_version: &str, contract: &str) -> Value {
     json!({
         "contract": contract,

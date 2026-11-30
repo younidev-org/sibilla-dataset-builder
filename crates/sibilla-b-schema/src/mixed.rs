@@ -31,18 +31,23 @@ macro_rules! registry {
 
         impl FormatId {
             pub const ALL: &[Self] = &[$(Self::$variant,)*];
+            /// Return the canonical identifier written to metadata.
             pub const fn id(self) -> &'static str {
                 match self { $(Self::$variant => $id,)* }
             }
+            /// Return the declared family for this format or resolution status.
             pub const fn family(self) -> &'static str {
                 match self { $(Self::$variant => $family,)* }
             }
+            /// Return the current feature schema identifier when a dedicated view is available.
             pub const fn schema(self) -> Option<&'static str> {
                 match self { $(Self::$variant => $schema,)* }
             }
+            /// Return the static parser adapter registered for this format.
             pub const fn adapter(self) -> Option<Adapter> {
                 match self { $(Self::$variant => $adapter,)* }
             }
+            /// Resolve a canonical registry identifier from persisted data.
             pub fn from_id(id: &str) -> Option<Self> {
                 match id { $($id => Some(Self::$variant),)* _ => None }
             }
@@ -105,6 +110,7 @@ registry! {
 }
 
 impl FormatId {
+    /// Return the original mixed schema accepted for compatibility with older artifacts.
     pub const fn previous_feature_schema(self) -> Option<&'static str> {
         match self {
             Self::Elf => Some("elf-v1"),
@@ -116,6 +122,7 @@ impl FormatId {
         }
     }
 
+    /// Distinguish identified formats from unresolved detector outcomes.
     pub fn is_concrete(self) -> bool {
         !matches!(self, Self::Unknown | Self::Ambiguous | Self::NotEvaluated)
     }
@@ -237,6 +244,7 @@ features! {
 }
 
 impl Adapter {
+    /// Return the measurement columns for the requested generation of this adapter.
     pub fn columns(self, extended: bool) -> &'static [(&'static str, &'static str)] {
         let (cols, original) = match self {
             Pdf => (PdfSignals::COLUMNS, 0),
@@ -259,6 +267,7 @@ pub struct Resolution {
 }
 
 impl Default for Resolution {
+    /// Represent an observation whose format evaluation has not begun.
     fn default() -> Self {
         Self {
             format: FormatId::NotEvaluated,
@@ -281,6 +290,7 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// Create an outcome with a failure reason and unavailable measurements.
     pub fn failed(status: Status, stage: &str, reason: &str) -> Self {
         Self {
             resolution: Resolution::default(),
@@ -293,10 +303,12 @@ impl Observation {
         }
     }
 
+    /// Determine whether verified common observations can enter a feature view.
     pub fn usable(&self) -> bool {
         matches!(self.status, Status::Success | Status::Partial) && self.common.is_some()
     }
 
+    /// Return the identified format when a dedicated feature view exists.
     pub fn view(&self) -> Option<FormatId> {
         let format = self.resolution.format;
         format.adapter().map(|_| format)
@@ -315,6 +327,7 @@ pub enum ClamavStatus {
 }
 
 impl ClamavStatus {
+    /// Return the stable serialized name of the scanner verdict.
     pub fn id(self) -> &'static str {
         match self {
             Self::Detected => "detected",
@@ -324,6 +337,7 @@ impl ClamavStatus {
         }
     }
 
+    /// Map known scan verdicts to booleans and preserve unknown or failed results.
     pub fn is_detected(self) -> Option<bool> {
         match self {
             Self::Detected => Some(true),

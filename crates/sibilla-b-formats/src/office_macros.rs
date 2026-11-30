@@ -22,15 +22,7 @@ pub(crate) fn vba<R: Read + Seek>(
         let candidates = file
             .read_storage(root)
             .ok()?
-            .filter(|entry| {
-                entry.is_stream()
-                    && !entry.name().eq_ignore_ascii_case("dir")
-                    && !entry.name().eq_ignore_ascii_case("_VBA_PROJECT")
-                    && !entry
-                        .name()
-                        .get(..6)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("__SRP_"))
-            })
+            .filter(|entry| entry.is_stream() && is_module_candidate(entry.name()))
             .count();
         let mut seen = std::collections::BTreeSet::new();
         for (i, _) in directory
@@ -95,6 +87,15 @@ pub(crate) fn vba<R: Read + Seek>(
     Some(counts)
 }
 
+/// Identify VBA module stream candidates by excluding project metadata streams.
+pub(crate) fn is_module_candidate(name: &str) -> bool {
+    !name.eq_ignore_ascii_case("dir")
+        && !name.eq_ignore_ascii_case("_VBA_PROJECT")
+        && !name
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("__SRP_"))
+}
+
 /// Require the adjacent MS-OVBA records from MODULESTREAMNAME through MODULEOFFSET.
 fn module(mut data: &[u8]) -> Option<(String, usize)> {
     /// Consume one expected VBA directory record and return its bounded payload.
@@ -114,8 +115,11 @@ fn module(mut data: &[u8]) -> Option<(String, usize)> {
     }
     let name = String::from_utf16(
         &unicode
-            .chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .copied()
+            .map(u16::from_le_bytes)
             .collect::<Vec<_>>(),
     )
     .ok()?;
@@ -330,6 +334,10 @@ mod tests {
         assert_eq!(vba(&mut file, &dirs, 4096), Some([1, 1, 0, 1]));
         assert_eq!(vba(&mut file, &dirs, 16), None);
         assert_eq!(decompress(&[1, 2, 0xb0, 1, 0, 0], 4096), None);
+        assert_eq!(
+            decompress(&[1, 5, 0xb0, 8, b'a', b'b', b'c', 0, 0x20], 6),
+            Some(b"abcabc".to_vec())
+        );
     }
 
     /// Write one synthetic BIFF8 record with its type and length.

@@ -322,8 +322,9 @@ fn run(cli: Cli, ui: &ui::Ui, matches: &clap::ArgMatches) -> Result<()> {
             if let Some(snapshot) = args.snapshot.as_mut() {
                 snapshot["settings"]["presentation"] =
                     serde_json::json!({"quiet":ui.quiet,"color_enabled":ui.color});
-                snapshot["run_hash"] =
-                    serde_json::Value::from(config::fingerprint(&snapshot["settings"])?);
+                snapshot["run_hash"] = serde_json::Value::from(
+                    sibilla_b_output::publish::fingerprint(&snapshot["settings"])?,
+                );
             }
             let output = args.output.as_ref().context("output is required")?;
             if args.temporal_column.is_some() {

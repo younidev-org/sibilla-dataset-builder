@@ -174,7 +174,7 @@ fn assign(
         groups.entry(key).or_default().push(id.clone());
     }
     let mut groups: Vec<_> = groups.into_iter().collect();
-    groups.sort_by_key(|(group, _)| Sha256::digest(format!("{seed}:{group}")).to_vec());
+    groups.sort_by_cached_key(|(group, _)| Sha256::digest(format!("{seed}:{group}")));
     let mut total = [0usize; 2];
     for row in rows.values() {
         total[row["label"].as_u64().context("label")? as usize] += 1;
@@ -424,9 +424,9 @@ fn write_tables(
         sibilla_b_output::write(
             &root.join("features.parquet"),
             features,
-            samples.records().map(|row| {
-                row.map(|row| projection.map_or_else(|| row.clone(), |p| p.row(row.clone())))
-            }),
+            samples
+                .records()
+                .map(|row| row.map(|row| projected_row(row, projection))),
         )?;
     } else {
         std::thread::scope(|scope| -> Result<()> {
@@ -443,9 +443,9 @@ fn write_tables(
                 sibilla_b_output::write(
                     &root.join("features.parquet"),
                     features,
-                    features_rx.into_iter().map(|row| {
-                        Ok(projection.map_or_else(|| row.clone(), |p| p.row(row.clone())))
-                    }),
+                    features_rx
+                        .into_iter()
+                        .map(|row| Ok(projected_row(row, projection))),
                 )
             });
             let produced = (|| -> Result<()> {
@@ -477,6 +477,14 @@ fn write_tables(
     }
     Ok((counts, quality.report()))
 }
+/// Apply the learned feature projection, consuming the row without duplicating its values.
+fn projected_row(row: Row, projection: Option<&projection::ResolvedProjection>) -> Row {
+    match projection {
+        Some(projection) => projection.row(row),
+        None => row,
+    }
+}
+
 /// Count unavailable fields without rereading the spool for a separate reporting pass.
 fn count_nulls(row: &Row, counts: &mut BTreeMap<String, usize>) {
     for (name, count) in counts {

@@ -27,10 +27,12 @@ pub(super) fn signals(pdf: &PdfFeatures) -> Option<Measurements> {
     }))
 }
 
+/// Convert an observed count into a nullable presence indicator.
 fn present(value: Option<u64>) -> Option<u64> {
     value.map(|v| u64::from(v > 0))
 }
 
+/// Combine two nullable observations without interpreting unavailable evidence as absence.
 fn both(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(0), _) | (_, Some(0)) => Some(0),

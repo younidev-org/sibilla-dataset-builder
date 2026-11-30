@@ -37,6 +37,7 @@ pub(super) struct Member {
     pub size: u64,
 }
 
+/// Check that a manifest path is relative and contains only normal components.
 fn relative(path: &Path) -> bool {
     !path.as_os_str().is_empty()
         && path
@@ -76,6 +77,7 @@ struct BfsortDetection {
     detected_format: FormatId,
 }
 
+/// Read JSONL manifest entries and validate sample identities, paths, and labels.
 pub(super) fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
     let mut requests = BTreeMap::new();
     let mut occurrences = BTreeSet::new();
@@ -136,6 +138,7 @@ pub(super) fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Requ
     Ok(requests)
 }
 
+/// Collapse BFsort occurrences by hash and resolve paths to the repository object store.
 pub(super) fn bfsort_query(
     path: &Path,
     root: &Path,
@@ -185,10 +188,12 @@ pub(super) fn bfsort_query(
     Ok(requests)
 }
 
+/// Check whether a year can be used by the chronological split policy.
 fn valid_year(year: u16) -> bool {
     (1900..=9999).contains(&year)
 }
 
+/// Identify the formats selected for the archive corpus.
 pub(super) fn corpus_format(format: FormatId) -> bool {
     matches!(
         format,
@@ -260,6 +265,7 @@ struct ExportEntry {
     occurrences: usize,
 }
 
+/// Resolve selected SQLite export members to sorted ZIP paths and preserve their metadata.
 pub(super) fn archive_requests(
     snapshot: &Path,
     root: &Path,
@@ -320,6 +326,7 @@ struct Scan {
     status: ClamavStatus,
 }
 
+/// Join scanner verdicts by SHA-256 and count verdicts outside the selected corpus.
 pub(super) fn attach_clamav(
     snapshot: &Path,
     requests: &mut BTreeMap<String, Request>,

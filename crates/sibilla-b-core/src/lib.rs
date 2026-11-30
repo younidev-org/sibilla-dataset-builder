@@ -267,6 +267,7 @@ impl Worker {
 }
 
 impl WorkerFailure {
+    /// Map a worker failure to its stable extraction status and error code.
     pub fn outcome(self) -> (sibilla_b_schema::Status, &'static str) {
         use sibilla_b_schema::Status;
         match self {
@@ -277,6 +278,7 @@ impl WorkerFailure {
 }
 
 impl<T: DeserializeOwned + Send + 'static> Worker<T> {
+    /// Start the requested worker command and set up its request and response pipes.
     pub fn start_for(executable: &std::path::Path, command: &str) -> Result<Self> {
         use std::process::{Command, Stdio};
         let mut child = Command::new(executable)

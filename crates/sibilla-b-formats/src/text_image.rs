@@ -5,6 +5,7 @@ use crate::Parsed;
 use sibilla_b_schema::mixed::{FormatId, ImageFeatures, Measurements, ScriptFeatures};
 use std::io::Cursor;
 
+/// Decode supported text encodings and count static script measurements.
 pub(crate) fn script(format: FormatId, bytes: &[u8]) -> Parsed {
     let (encoding, offset) =
         encoding_rs::Encoding::for_bom(bytes).unwrap_or((encoding_rs::UTF_8, 0));
@@ -74,6 +75,7 @@ fn shell_tokens(text: &str, features: &mut ScriptFeatures) -> bool {
     true
 }
 
+/// Read PNG or JPEG header metadata without decoding pixel data.
 pub(crate) fn image(format: FormatId, bytes: &[u8]) -> Parsed {
     let features = match format {
         FormatId::Png => {

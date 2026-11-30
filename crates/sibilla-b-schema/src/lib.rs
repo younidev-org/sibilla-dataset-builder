@@ -15,6 +15,27 @@ use std::collections::BTreeMap;
 /// Exported measurement contract; readers and builders reject incompatible tables.
 pub const SCHEMA_VERSION: &str = "pdf-v5";
 
+/// PDF names measured by extraction and declared by the output schema.
+pub const PDF_OBSERVED_NAMES: &[&str] = &[
+    "JS",
+    "JavaScript",
+    "OpenAction",
+    "AA",
+    "Launch",
+    "EmbeddedFile",
+    "Filespec",
+    "ObjStm",
+    "XFA",
+    "URI",
+    "RichMedia",
+    "AcroForm",
+    "SubmitForm",
+    "ImportData",
+    "GoToR",
+    "JBIG2Decode",
+];
+
+/// Check the lowercase hexadecimal SHA-256 representation used for sample identity.
 pub fn valid_sample_id(value: &str) -> bool {
     value.len() == 64
         && value

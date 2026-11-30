@@ -60,8 +60,9 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
     if let Some(snapshot) = args.snapshot.as_mut() {
         snapshot["settings"]["presentation"] =
             serde_json::json!({"quiet":ui.quiet,"color_enabled":ui.color});
-        snapshot["run_hash"] =
-            serde_json::Value::from(crate::config::fingerprint(&snapshot["settings"])?);
+        snapshot["run_hash"] = serde_json::Value::from(sibilla_b_output::publish::fingerprint(
+            &snapshot["settings"],
+        )?);
     }
     let discovery = ui.progress("Discovering files", None);
     if args.workers == 0 || args.workers > 256 || args.timeout_seconds == 0 {

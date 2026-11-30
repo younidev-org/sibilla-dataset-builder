@@ -10,6 +10,7 @@ use std::{
     path::Path,
 };
 
+/// Create a temporary sibling directory for an output published only after validation.
 pub fn new_directory(output: &Path) -> Result<tempfile::TempDir> {
     if output.symlink_metadata().is_ok() {
         bail!("output already exists");
@@ -42,6 +43,7 @@ pub fn directory(staging: tempfile::TempDir, output: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Create a new JSON artifact, flush its buffer, and sync it to disk.
 pub fn json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     let file = File::create_new(path)?;
     let mut writer = BufWriter::new(&file);
@@ -52,6 +54,7 @@ pub fn json(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 
+/// Compute the SHA-256 of a file with bounded memory.
 pub fn sha256(path: &Path) -> Result<String> {
     let mut file = File::open(path)?;
     let mut digest = Sha256::new();
@@ -66,7 +69,13 @@ pub fn sha256(path: &Path) -> Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn parent(path: &Path) -> &Path {
+/// Hash the compact JSON representation used by extraction and assembly manifests.
+pub fn fingerprint(value: &serde_json::Value) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
+}
+
+/// Resolve the parent of an output path, using the working directory for bare filenames.
+pub(crate) fn parent(path: &Path) -> &Path {
     path.parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."))

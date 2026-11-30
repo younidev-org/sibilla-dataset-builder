@@ -9,6 +9,7 @@ use object::{
 };
 use sibilla_b_schema::mixed::{BinaryFeatures, FormatId, Measurements};
 
+/// Classify validated binary header signatures without loading or executing code.
 pub(crate) fn detect(bytes: &[u8]) -> Option<FormatId> {
     match FileKind::parse(bytes).ok()? {
         FileKind::Pe32 | FileKind::Pe64 => Some(FormatId::Pe),
@@ -29,6 +30,7 @@ pub(crate) fn detect(bytes: &[u8]) -> Option<FormatId> {
     }
 }
 
+/// Check that each bounded universal binary slice has a supported Mach-O header.
 fn valid_slices(arches: &[impl FatArch], bytes: &[u8]) -> bool {
     !arches.is_empty()
         && arches.len() <= 128
@@ -42,6 +44,7 @@ fn valid_slices(arches: &[impl FatArch], bytes: &[u8]) -> bool {
         })
 }
 
+/// Read binary headers and collect counts and bounded executable-section statistics.
 pub(crate) fn extract(format: FormatId, bytes: &[u8]) -> Parsed {
     if format == FormatId::Macho {
         let count = match FileKind::parse(bytes) {
@@ -140,6 +143,7 @@ pub(crate) fn extract(format: FormatId, bytes: &[u8]) -> Parsed {
     )
 }
 
+/// Collect ELF program-header flags and dynamic library counts.
 fn elf_headers<'data, H: FileHeader>(
     file: &ElfFile<'data, H>,
     features: &mut BinaryFeatures,

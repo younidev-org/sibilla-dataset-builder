@@ -17,6 +17,8 @@ Contributor reference. For commands, see [CLI usage](USAGE.md) or [mixed-format 
 | `sibilla-b-output` | Typed CSV/Arrow/Parquet tables and atomic publication |
 | `sibilla-b-dataset` | Table validation, deduplication, grouped and frozen splits |
 
+The mixed CLI keeps catalog loading, worker scheduling, and artifact publication in separate modules. The PDF crate separates raw extraction and format orchestration from parsed-document measurements. The output crate owns Arrow feature schemas, row conversion, table I/O, and publication. The PDF extractor and output schema share the same declared PDF name vocabulary.
+
 ## Processing and storage
 
 - Deterministic discovery feeds N coordinator threads.

@@ -19,6 +19,7 @@ pub(super) struct Reader {
 }
 
 impl Reader {
+    /// Read a loose file or a bounded ZIP member, reusing the current archive directory.
     pub(super) fn read(
         &mut self,
         input: &Input,
@@ -64,6 +65,7 @@ impl Reader {
     }
 }
 
+/// Open a regular ZIP file and reject duplicate member names.
 fn open(path: &Path) -> ReadResult<ZipArchive<BufReader<File>>> {
     let file = sibilla_b_core::open_sample(path).map_err(|_| "archive_open_failed")?;
     if !file.metadata().is_ok_and(|m| m.is_file()) {
@@ -76,6 +78,7 @@ fn open(path: &Path) -> ReadResult<ZipArchive<BufReader<File>>> {
     Ok(archive)
 }
 
+/// Read a single member and check the decoded byte count against the catalog.
 fn read_member(file: impl Read, member: &Member) -> ReadResult<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(member.size + 1)
@@ -87,6 +90,7 @@ fn read_member(file: impl Read, member: &Member) -> ReadResult<Vec<u8>> {
     Ok(bytes)
 }
 
+/// Read one bounded password line from the explicit local password file.
 fn read_password(path: Option<&Path>) -> ReadResult<Vec<u8>> {
     let mut bytes = sibilla_b_core::read_sample(path.ok_or("zip_password_required")?, 4096)
         .map_err(|_| "zip_password_file_invalid")?;

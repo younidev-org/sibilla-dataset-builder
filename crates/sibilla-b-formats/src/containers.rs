@@ -25,14 +25,17 @@ const COMPOUND_ROOTS: &[(&str, FormatId)] = &[
     ("PowerPoint Document", FormatId::Ppt),
 ];
 
+/// Check whether a byte slice has a ZIP signature.
 pub(crate) fn is_zip(bytes: &[u8]) -> bool {
     infer::is(bytes, "zip")
 }
 
+/// Check for the Compound File Binary header.
 pub(crate) fn is_compound(bytes: &[u8]) -> bool {
     bytes.starts_with(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1")
 }
 
+/// Identify ZIP-based formats and measure package structure and optional decoded parts.
 pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
     let Ok(mut archive) = ZipArchive::new(Cursor::new(bytes)) else {
         return (
@@ -136,11 +139,11 @@ pub(crate) fn zip(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
         if macro_parts.is_empty() {
             presence = Some(0);
             vba = Some([0; 4]);
-        } else if let [index] = macro_parts.as_slice() {
-            if let Some(source) = read_vba_part(&mut archive, *index, limit) {
-                presence = Some(1);
-                vba = source;
-            }
+        } else if let [index] = macro_parts.as_slice()
+            && let Some(source) = read_vba_part(&mut archive, *index, limit)
+        {
+            presence = Some(1);
+            vba = source;
         }
         if vba.is_none() {
             reason.get_or_insert("vba_source_analysis_incomplete");
@@ -204,6 +207,7 @@ fn read_vba_part(
     Some(office_macros::vba(&mut project, &[dir], limit))
 }
 
+/// Accumulate external relationship counts within the configured decode budget.
 fn external_relationships(
     archive: &mut ZipArchive<Cursor<&[u8]>>,
     indexes: &[usize],
@@ -243,6 +247,7 @@ fn external_relationships(
     Ok(totals)
 }
 
+/// Parse one relationship XML part and classify its external references.
 fn count_external(bytes: &[u8]) -> Option<[u64; 5]> {
     const NS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
     let mut xml = NsReader::from_reader(bytes);
@@ -309,6 +314,7 @@ fn count_external(bytes: &[u8]) -> Option<[u64; 5]> {
     }
 }
 
+/// Map a recognized Office relationship URI to its count slot.
 fn relationship_kind(value: &str) -> usize {
     let name = value
         .strip_prefix("http://schemas.openxmlformats.org/officeDocument/2006/relationships/")
@@ -322,6 +328,7 @@ fn relationship_kind(value: &str) -> usize {
     }
 }
 
+/// Inventory compound-file streams and inspect supported macro evidence in decoded mode.
 pub(crate) fn compound(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) {
     let Ok(mut file) = cfb::CompoundFile::open(Cursor::new(bytes)) else {
         return (
@@ -369,11 +376,7 @@ pub(crate) fn compound(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) 
             {
                 if name.eq_ignore_ascii_case("dir") {
                     vba_dirs.push(entry.path().to_path_buf());
-                } else if !name.eq_ignore_ascii_case("_VBA_PROJECT")
-                    && !name
-                        .get(..6)
-                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("__SRP_"))
-                {
+                } else if office_macros::is_module_candidate(name) {
                     modules += 1;
                 }
             }
@@ -467,6 +470,7 @@ pub(crate) fn compound(bytes: &[u8], limits: Limits) -> (Vec<FormatId>, Parsed) 
     )
 }
 
+/// Use the generic compound format when no document subtype is visible.
 fn formats_or_compound(formats: Vec<FormatId>) -> Vec<FormatId> {
     if formats.is_empty() {
         vec![FormatId::Cfb]

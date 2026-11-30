@@ -6,8 +6,8 @@ use crate::{Build, Extract, Label};
 use anyhow::{Context, Result, bail};
 use clap::{ArgMatches, Subcommand, parser::ValueSource};
 use serde::Deserialize;
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::json;
+use sibilla_b_output::publish::fingerprint;
 use std::{
     collections::BTreeMap,
     path::{Component, Path, PathBuf},
@@ -220,10 +220,6 @@ fn absolute(path: &Path, base: &Path) -> PathBuf {
 /// Identify only explicit flags; resolved defaults must never mask file settings.
 fn explicit(matches: &ArgMatches, id: &str) -> bool {
     matches.try_get_raw(id).is_ok() && matches.value_source(id) == Some(ValueSource::CommandLine)
-}
-/// Canonically hash JSON so key order and TOML formatting cannot change fingerprints.
-pub fn fingerprint(value: &Value) -> Result<String> {
-    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 /// Apply TOML values to the existing inline options unless an explicit flag overrides them.
 pub fn resolve_extract(mut a: Extract, m: &ArgMatches) -> Result<Extract> {

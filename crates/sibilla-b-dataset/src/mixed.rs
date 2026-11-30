@@ -45,6 +45,7 @@ enum Partition {
 
 impl Partition {
     const ALL: [Self; 3] = [Self::Train, Self::Validation, Self::Test];
+    /// Return the stable partition name used in artifact paths.
     fn name(self) -> &'static str {
         match self {
             Self::Train => "train",
@@ -72,10 +73,12 @@ enum SplitSource<'a> {
     },
 }
 
+/// Validate a base package and publish an externally frozen split manifest.
 pub fn assemble(base: &Path, assignments: &Path, output: &Path) -> Result<()> {
     assemble_from(base, SplitSource::Frozen(assignments), output)
 }
 
+/// Derive and publish disjoint splits from the supplied year cutoffs.
 pub fn assemble_chronological(
     base: &Path,
     validation_year: u16,
@@ -98,6 +101,7 @@ pub fn assemble_chronological(
     )
 }
 
+/// Validate inputs and use the selected split policy to publish checked artifacts.
 fn assemble_from(base: &Path, source: SplitSource<'_>, output: &Path) -> Result<()> {
     let staging = publish::new_directory(output)?;
     let metadata_bytes = std::fs::read(base.join("base_metadata.json"))?;
@@ -192,6 +196,7 @@ fn assemble_from(base: &Path, source: SplitSource<'_>, output: &Path) -> Result<
     publish::directory(staging, output)
 }
 
+/// Derive assignments for usable labeled rows with year evidence.
 fn chronological_assignments(
     outcomes: &BTreeMap<String, Outcome>,
     validation_year: u16,
@@ -231,6 +236,7 @@ fn chronological_assignments(
     Ok(rows)
 }
 
+/// Check assignment membership, uniqueness, and supplied component isolation.
 fn parse_assignments(
     outcomes: &BTreeMap<String, Outcome>,
     assignment_bytes: &[u8],
@@ -280,6 +286,7 @@ fn parse_assignments(
     Ok(assignments)
 }
 
+/// Validate the extraction profile and verify the base artifact inventory and checksums.
 fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
     ensure!(
         matches!(
@@ -291,13 +298,13 @@ fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
         "unsupported mixed-format base package"
     );
     ensure!(metadata.requested_identities > 0, "empty base package");
-    let expected_profile = Sha256::digest(serde_json::to_vec(&profile_for(
+    let expected_profile = publish::fingerprint(&profile_for(
         metadata.limits,
         &metadata.extractor_version,
         &metadata.contract,
-    ))?);
+    ))?;
     ensure!(
-        metadata.extraction_profile_sha256 == format!("{expected_profile:x}"),
+        metadata.extraction_profile_sha256 == expected_profile,
         "extraction profile fingerprint mismatch"
     );
     let catalog_name = match metadata.catalog_kind.as_str() {
@@ -347,6 +354,7 @@ fn validate_metadata(base: &Path, metadata: &BaseMetadata) -> Result<()> {
     Ok(())
 }
 
+/// Reconcile outcomes, feature rows, and observation masks by sample identity.
 fn validate_tables(base: &Path, metadata: &BaseMetadata) -> Result<BTreeMap<String, Outcome>> {
     let mut outcomes = BTreeMap::new();
     for row in parquet_rows(
@@ -493,12 +501,14 @@ fn validate_tables(base: &Path, metadata: &BaseMetadata) -> Result<BTreeMap<Stri
     Ok(outcomes)
 }
 
+/// Read and validate the SHA-256 join key from one row.
 fn sample_id(row: &Row) -> Result<&str> {
     let id = string(row, "sample_id")?;
     ensure!(valid_sample_id(id), "invalid sample_id in base package");
     Ok(id)
 }
 
+/// Read a required string field from a scalar table row.
 fn string<'a>(row: &'a Row, field: &str) -> Result<&'a str> {
     row.get(field)
         .and_then(Value::as_str)
