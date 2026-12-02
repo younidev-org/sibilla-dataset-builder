@@ -1455,7 +1455,7 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "sibilla-b-cli"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "cfb",
@@ -1479,7 +1479,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-common-features"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1490,7 +1490,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-core"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-dataset"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "arrow-schema",
@@ -1516,7 +1516,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-formats"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "cfb",
  "encoding_rs",
@@ -1534,7 +1534,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-output"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "arrow-array",
@@ -1552,7 +1552,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-pdf"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "jpeg-decoder",
@@ -1566,7 +1566,7 @@ dependencies = [
 
 [[package]]
 name = "sibilla-b-schema"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "serde",
