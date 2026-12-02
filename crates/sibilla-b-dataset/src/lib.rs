@@ -14,6 +14,10 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+
+// Only this historical PDF export is supported without a feature profile sidecar.
+const PROFILELESS_PDF_EXTRACTOR: &str = "0.5.0";
+
 #[derive(Default)]
 struct Samples {
     rows: BTreeMap<String, Row>,
@@ -33,10 +37,10 @@ impl Samples {
         if row.get("feature_schema_version").and_then(Value::as_str)
             != Some(sibilla_b_schema::SCHEMA_VERSION)
             || row.get("file_format").and_then(Value::as_str) != Some("pdf")
-            || !matches!(
-                row.get("extractor_version").and_then(Value::as_str),
-                Some("0.5.0" | "0.6.0")
-            )
+            || row
+                .get("extractor_version")
+                .and_then(Value::as_str)
+                .is_none_or(|version| version.trim().is_empty())
         {
             bail!("incompatible format, schema or extractor version");
         }
@@ -296,9 +300,10 @@ pub fn build_configured(
         expected_profile = Some(profile.clone());
         sibilla_b_output::read(path, schema.clone(), |row| {
             if profile.get("legacy_without_snapshot") == Some(&Value::Bool(true))
-                && row.get("extractor_version").and_then(Value::as_str) != Some("0.5.0")
+                && row.get("extractor_version").and_then(Value::as_str)
+                    != Some(PROFILELESS_PDF_EXTRACTOR)
             {
-                bail!("0.6.0 extraction table requires its resolved .OUTPUT.config.json sidecar");
+                bail!("this extraction table requires its resolved .OUTPUT.config.json sidecar");
             }
             input_quality.observe(&row)?;
             samples.add(row, quarantine)
@@ -510,9 +515,11 @@ fn extraction_profile(path: &Path) -> Result<Value> {
         .to_string_lossy();
     let sidecar = path.with_file_name(format!(".{name}.config.json"));
     if std::fs::symlink_metadata(&sidecar).is_err() {
-        return Ok(
-            json!({"legacy_without_snapshot":true,"schema":"pdf-v5","extractor_version":"0.5.0"}),
-        );
+        return Ok(json!({
+            "legacy_without_snapshot": true,
+            "schema": sibilla_b_schema::SCHEMA_VERSION,
+            "extractor_version": PROFILELESS_PDF_EXTRACTOR,
+        }));
     }
     let value: Value = serde_json::from_reader(std::fs::File::open(&sidecar)?)?;
     let profile = value
