@@ -348,22 +348,23 @@ pub fn build_configured(
     ]));
     let mut split_counts = BTreeMap::new();
     for name in ["train", "validation", "test"] {
-        let rows: Vec<_> = assignments
+        let mut count = 0;
+        let rows = assignments
             .iter()
-            .filter(|(_, s)| s.as_str() == name)
-            .map(|(id, s)| {
-                BTreeMap::from([
+            .filter(|(_, split)| split.as_str() == name)
+            .map(|(id, split)| {
+                count += 1;
+                Ok(BTreeMap::from([
                     ("sample_id".into(), Value::from(id.clone())),
-                    ("split".into(), Value::from(s.clone())),
-                ])
-            })
-            .collect();
-        split_counts.insert(name, rows.len());
+                    ("split".into(), Value::from(split.clone())),
+                ]))
+            });
         sibilla_b_output::write(
             &root.join(format!("splits/{name}.parquet")),
             split_schema.clone(),
-            rows.into_iter().map(Ok),
+            rows,
         )?;
+        split_counts.insert(name, count);
     }
     let mut class_counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
     for (id, row) in &samples.rows {

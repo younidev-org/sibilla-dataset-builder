@@ -1,6 +1,6 @@
 # Dataset protocol
 
-Use `dataset assemble` for a corpus package. Use `dataset build` for standalone PDF extraction tables.
+Use `dataset assemble` to validate a corpus base and publish train, validation, and test memberships.
 
 ## Publish a frozen split
 
@@ -20,6 +20,16 @@ sibilla-b dataset assemble --base ./base --validation-year 2024 --test-year 2025
 
 Training receives years before 2024, validation receives 2024, and test receives 2025 onward. Every usable labeled row needs a year and all three splits need rows. This policy uses the recorded year. Use reviewed frozen assignments for trusted-date rules, unknown-date handling, or component isolation.
 
+## Thesis release checks
+
+Sibilla B supplies static observations, outcome accounting, and split materialization. A uniform baseline uses the approved training rows with equal weights. Use the same frozen profile and held-out identities for comparisons.
+
+- Reconcile requests, usable rows, and exclusions. Audit coverage by class, format, source, and trusted period, including unknown dates.
+- Review label evidence and related-file isolation before freezing the assignments. Exact hashes only establish exact deduplication.
+- Run the E2 diagnostic extraction pilot and the E3 paired policy audit before freezing the full release. Compare missingness and outcome transitions across policies on the same files.
+- Keep `sample_id` as a join key and `is_malware` as the target. Exclude scan verdicts, acquisition metadata, and extraction diagnostics from predictors. Fit preprocessing on training rows only.
+- Sibilla C or an external curation step can audit groups and attach optional temporal or group-aware weights. Scanner-residual evaluation and model fitting are downstream.
+
 ## Build from PDF tables
 
 ```sh
@@ -30,13 +40,3 @@ sibilla-b dataset build -i ./benign.parquet -i ./malicious.csv \
 Keep each table's `.OUTPUT.config.json` sidecar. Profiled tables are checked by schema and feature profile across releases. The reviewed 0.5.0 `pdf-v5` legacy profile can be built separately without a sidecar. The build deduplicates by SHA-256 and excludes unknown labels and unavailable extractions. Contradictory known labels fail by default. Use `--conflict-policy quarantine` to exclude those identities.
 
 If all rows have meaningful related-file IDs, add `--group-column collection_id`. Groups stay together, so actual proportions can differ from targets. Review `report.json` and join split membership to `features.parquet` and `manifest.parquet`. [TOML configuration](CONFIGURATION.md#dataset-columns-and-aliases) supports projection and training-only column cleanup.
-
-## Thesis release checks
-
-Sibilla B supplies static observations, outcome accounting, and split materialization. A uniform baseline uses the approved training rows with equal weights. Use the same frozen profile and held-out identities for comparisons.
-
-- Reconcile requests, usable rows, and exclusions. Audit coverage by class, format, source, and trusted period, including unknown dates.
-- Review label evidence and related-file isolation before freezing the assignments. Exact hashes only establish exact deduplication.
-- Run the E2 diagnostic extraction pilot and the E3 paired policy audit before freezing the full release. Compare missingness and outcome transitions across policies on the same files.
-- Keep `sample_id` as a join key and `is_malware` as the target. Exclude scan verdicts, acquisition metadata, and extraction diagnostics from predictors. Fit preprocessing on training rows only.
-- Sibilla C or an external curation step can audit groups and attach optional temporal or group-aware weights. Scanner-residual evaluation and model fitting are downstream.

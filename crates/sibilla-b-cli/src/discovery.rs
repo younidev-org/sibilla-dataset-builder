@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 younidev-org.
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
+    io::Read,
     path::{Path, PathBuf},
 };
 
@@ -71,4 +73,17 @@ fn visit(
         }
     }
     Ok(())
+}
+
+/// Hash an input within the size budget, checking for growth during the read.
+pub(crate) fn hash_sample(path: &Path, limit: u64) -> Result<String> {
+    let file = sibilla_b_core::open_sample(path)?;
+    ensure!(
+        file.metadata()?.len() <= limit,
+        "file exceeds --max-size-mb"
+    );
+    let mut digest = Sha256::new();
+    let count = std::io::copy(&mut file.take(limit.saturating_add(1)), &mut digest)?;
+    ensure!(count <= limit, "file exceeds --max-size-mb");
+    Ok(format!("{:x}", digest.finalize()))
 }

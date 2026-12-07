@@ -175,7 +175,10 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
                 bail!("checkpoint record metadata mismatch");
             }
             if let Some(expected) = record.sample_id {
-                if fingerprint(&path, limits.max_size_bytes)? != expected {
+                if crate::discovery::hash_sample(&path, limits.max_size_bytes).with_context(
+                    || format!("could not verify checkpoint input {}", path.display()),
+                )? != expected
+                {
                     bail!("resume input content changed");
                 }
                 reused += 1;
@@ -370,31 +373,6 @@ fn atomic_record(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     std::fs::File::open(parent)?.sync_all()?;
     Ok(())
 }
-/// Hash a bounded regular source file to validate checkpoint reuse.
-fn fingerprint(path: &Path, limit: u64) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    use std::io::Read;
-    let mut file = sibilla_b_core::open_sample(path)?;
-    if !file.metadata()?.is_file() || file.metadata()?.len() > limit {
-        bail!("resume input size changed");
-    }
-    let mut hash = Sha256::new();
-    let mut buffer = [0; 65536];
-    let mut size = 0;
-    loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
-            break;
-        }
-        size += n as u64;
-        if size > limit {
-            bail!("resume input size changed");
-        }
-        hash.update(&buffer[..n]);
-    }
-    Ok(format!("{:x}", hash.finalize()))
-}
-
 /// Acquire an exclusive process lock for a non-symlink checkpoint directory.
 fn checkpoint_lock(path: &Path) -> Result<std::fs::File> {
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {

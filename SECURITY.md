@@ -1,4 +1,4 @@
-# Handle untrusted PDFs safely
+# Handle untrusted files safely
 
 [< Back to Sibilla Dataset Builder](README.md) • [Documentation Hub](docs/README.md)
 

@@ -221,6 +221,19 @@ pub enum Status {
     /// Input was refused by file, format, size, or read validation.
     Rejected,
 }
+impl Status {
+    /// Return the stable status name used in extraction ledgers and reports.
+    pub const fn id(&self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Partial => "partial",
+            Self::Failed => "failed",
+            Self::Timeout => "timeout",
+            Self::Rejected => "rejected",
+        }
+    }
+}
+
 /// Measurements returned by a worker, including any recoverable partial results.
 /// A worker failure can prevent even whole-file statistics from being returned.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

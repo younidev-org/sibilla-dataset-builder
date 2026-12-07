@@ -1,4 +1,5 @@
-# Dataset build: edit input.paths and output.path first.
+# Dataset build from standalone PDF extraction tables. Edit input.paths and output.path first.
+# For a multi-format corpus package, use sibilla-b dataset assemble --help.
 # Check: sibilla-b config check dataset.toml
 # Run:   sibilla-b dataset build --config dataset.toml
 # Options: docs/CONFIGURATION.md (dataset option table).
@@ -8,7 +9,7 @@ command = "dataset"
 
 [input]
 # Extracted tables must contain labels; unknown labels are excluded.
-# Keep each 0.6.0 extraction sidecar beside its table.
+# Keep each resolved extraction sidecar beside its table.
 # To combine classes: paths = ["./benign.parquet", "./malicious.parquet"]
 paths = ["./features.parquet"]
 
@@ -37,7 +38,7 @@ conflict_policy = "error"
 
 [columns]
 # Empty selects all registered predictive feature groups.
-# To narrow features: groups = ["common.entropy", "pdf.actions", "pdf.javascript"]
+# To narrow features: groups = ["common.entropy"]
 groups = []
 # Canonical column IDs, e.g. ["common.entropy_block_std"].
 exclude = []

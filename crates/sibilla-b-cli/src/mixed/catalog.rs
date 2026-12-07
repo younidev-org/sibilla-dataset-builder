@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 younidev-org.
 
+use super::ExtractArgs;
+use crate::discovery::hash_sample;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sibilla_b_output::{mixed::catalog_snapshot_name, publish};
 use sibilla_b_schema::{
     mixed::{ClamavStatus, FormatId},
     valid_sample_id,
@@ -11,9 +13,172 @@ use sibilla_b_schema::{
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::{BufRead, BufReader, BufWriter, Read, Write},
+    io::{BufRead, BufReader, BufWriter, Write},
     path::{Component, Path, PathBuf},
 };
+
+/// Frozen inputs and checksums needed to write one corpus package.
+pub(super) struct Catalog {
+    pub kind: &'static str,
+    pub snapshot_id: String,
+    pub requests: Vec<(String, Request)>,
+    pub artifacts: BTreeMap<String, String>,
+    pub unmatched_verdicts: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Source {
+    Files,
+    Requests,
+    BfsortQuery,
+    BfsortSqlite,
+}
+
+impl Source {
+    /// Return the catalog kind persisted in base metadata.
+    fn kind(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::Requests => "requests",
+            Self::BfsortQuery => "bfsort_query",
+            Self::BfsortSqlite => "bfsort_sqlite",
+        }
+    }
+}
+
+/// Stage the primary and optional manifests, then order requests for extraction.
+pub(super) fn freeze(
+    args: &ExtractArgs,
+    staging: &Path,
+    limit: u64,
+    ui: &crate::ui::Ui,
+) -> Result<Catalog> {
+    let root = args
+        .root
+        .as_ref()
+        .map(|path| path.canonicalize().context("resolve sample root"))
+        .transpose()?;
+    ensure!(
+        root.as_ref().is_none_or(|path| path.is_dir()),
+        "--root must be a directory"
+    );
+    let label = args.label.and_then(crate::Label::value);
+    let (source, input) = match (
+        &args.files,
+        &args.requests,
+        &args.bfsort_query,
+        &args.bfsort_sqlite,
+    ) {
+        (Some(input), None, None, None) => (Source::Files, input),
+        (None, Some(input), None, None) => (Source::Requests, input),
+        (None, None, Some(input), None) => (Source::BfsortQuery, input),
+        (None, None, None, Some(input)) => (Source::BfsortSqlite, input),
+        _ => anyhow::bail!("exactly one catalog input is required"),
+    };
+    let kind = source.kind();
+    let name = catalog_snapshot_name(kind).context("unknown catalog snapshot type")?;
+    let snapshot = staging.join(name);
+    let sample_root = || root.as_deref().context("--root is required");
+    let mut requests = match source {
+        Source::Files => {
+            let progress = ui.progress("Hashing input files", None);
+            let requests = loose_files(input, &snapshot, limit, label)?;
+            progress.finish_and_clear();
+            requests
+        }
+        Source::Requests => {
+            copy_synced(input, &snapshot)?;
+            requests(&snapshot, sample_root()?)?
+        }
+        Source::BfsortQuery => {
+            copy_synced(input, &snapshot)?;
+            bfsort_query(&snapshot, sample_root()?, label)?
+        }
+        Source::BfsortSqlite => {
+            snapshot_sqlite(input, &snapshot)?;
+            archive_requests(&snapshot, sample_root()?, label)?
+        }
+    };
+    let snapshot_id = publish::sha256(&snapshot)?;
+    let mut artifacts = BTreeMap::from([(name.into(), snapshot_id.clone())]);
+
+    if let Some(input) = &args.additional_requests {
+        let name = "additional-requests.jsonl";
+        let snapshot = staging.join(name);
+        copy_synced(input, &snapshot)?;
+        add_requests(&mut requests, &snapshot, sample_root()?)?;
+        artifacts.insert(name.into(), publish::sha256(&snapshot)?);
+    }
+    let unmatched_verdicts = if let Some(input) = &args.clamav_results {
+        let name = "clamav.jsonl";
+        let snapshot = staging.join(name);
+        copy_synced(input, &snapshot)?;
+        let unmatched = attach_clamav(&snapshot, &mut requests)?;
+        artifacts.insert(name.into(), publish::sha256(&snapshot)?);
+        unmatched
+    } else {
+        0
+    };
+
+    ensure!(
+        !requests.is_empty(),
+        "catalog contains no requested identities"
+    );
+    let mut requests: Vec<_> = requests.into_iter().collect();
+    if matches!(source, Source::BfsortSqlite) {
+        // Keep members of the same ZIP adjacent so workers reuse its directory.
+        requests.sort_by(|(a_id, a), (b_id, b)| {
+            (
+                &a.source.path,
+                a.source.member.as_ref().map(|m| &m.name),
+                a_id,
+            )
+                .cmp(&(
+                    &b.source.path,
+                    b.source.member.as_ref().map(|m| &m.name),
+                    b_id,
+                ))
+        });
+    }
+    Ok(Catalog {
+        kind,
+        snapshot_id,
+        requests,
+        artifacts,
+        unmatched_verdicts,
+    })
+}
+
+/// Merge supplemental loose-file requests with distinct identities and corpus formats.
+fn add_requests(all: &mut BTreeMap<String, Request>, snapshot: &Path, root: &Path) -> Result<()> {
+    for (id, request) in requests(snapshot, root)? {
+        ensure!(
+            request
+                .formats
+                .iter()
+                .any(|format| FormatId::CORPUS.contains(format)),
+            "additional requests must declare one of the seven corpus formats"
+        );
+        ensure!(
+            all.insert(id, request).is_none(),
+            "duplicate SHA-256 across input catalogs"
+        );
+    }
+    Ok(())
+}
+
+/// Copy a regular input manifest into the staged, durable snapshot.
+fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
+    let mut source = File::open(source)?;
+    ensure!(
+        source.metadata()?.is_file(),
+        "catalog must be a regular file"
+    );
+    let mut destination = File::create_new(destination)?;
+    std::io::copy(&mut source, &mut destination)?;
+    destination.sync_all()?;
+    Ok(())
+}
 
 #[derive(Debug)]
 pub(super) struct Request {
@@ -86,7 +251,7 @@ struct LooseEntry<'a> {
 }
 
 /// Snapshot loose file identities and coalesce repeated content before scheduling workers.
-pub(super) fn loose_files(
+fn loose_files(
     input: &Path,
     snapshot: &Path,
     limit: u64,
@@ -140,20 +305,8 @@ pub(super) fn loose_files(
     Ok(requests)
 }
 
-/// Hash a regular input without retaining its bytes, enforcing the extraction size limit.
-fn hash_sample(path: &Path, limit: u64) -> Result<String> {
-    let file = sibilla_b_core::open_sample(path)?;
-    let metadata = file.metadata()?;
-    ensure!(metadata.is_file(), "not a regular file");
-    ensure!(metadata.len() <= limit, "file exceeds --max-size-mb");
-    let mut digest = Sha256::new();
-    let count = std::io::copy(&mut file.take(limit + 1), &mut digest)?;
-    ensure!(count <= limit, "file exceeds --max-size-mb");
-    Ok(format!("{:x}", digest.finalize()))
-}
-
 /// Read JSONL manifest entries and validate sample identities, paths, and labels.
-pub(super) fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
+fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
     let mut requests = BTreeMap::new();
     let mut occurrences = BTreeSet::new();
     for (index, line) in BufReader::new(File::open(path)?).lines().enumerate() {
@@ -214,11 +367,7 @@ pub(super) fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Requ
 }
 
 /// Collapse BFsort occurrences by hash and resolve paths to the repository object store.
-pub(super) fn bfsort_query(
-    path: &Path,
-    root: &Path,
-    label: Option<u8>,
-) -> Result<BTreeMap<String, Request>> {
+fn bfsort_query(path: &Path, root: &Path, label: Option<u8>) -> Result<BTreeMap<String, Request>> {
     let query: BfsortQuery = serde_json::from_reader(BufReader::new(File::open(path)?))
         .context("expected a BFsort query JSON export with occurrence rows")?;
     ensure!(
@@ -286,7 +435,7 @@ WHERE e.detected_format IN ({formats})
 ORDER BY e.year, e.archive_path, e.path";
 
 /// Freeze the relevant catalog projection of one read-only SQLite query.
-pub(super) fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
+fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
     let database = database.canonicalize().context("resolve SQLite catalog")?;
     ensure!(database.is_file(), "SQLite catalog must be a regular file");
     let snapshot = File::create_new(destination)?;
@@ -333,7 +482,7 @@ struct ExportEntry {
 }
 
 /// Resolve selected SQLite export members to sorted ZIP paths and preserve their metadata.
-pub(super) fn archive_requests(
+fn archive_requests(
     snapshot: &Path,
     root: &Path,
     label: Option<u8>,
@@ -394,10 +543,7 @@ struct Scan {
 }
 
 /// Join scanner verdicts by SHA-256 and count verdicts outside the selected corpus.
-pub(super) fn attach_clamav(
-    snapshot: &Path,
-    requests: &mut BTreeMap<String, Request>,
-) -> Result<usize> {
+fn attach_clamav(snapshot: &Path, requests: &mut BTreeMap<String, Request>) -> Result<usize> {
     let mut seen = BTreeSet::new();
     let mut unmatched = 0;
     for (index, line) in BufReader::new(File::open(snapshot)?).lines().enumerate() {

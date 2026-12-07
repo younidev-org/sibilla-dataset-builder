@@ -79,12 +79,13 @@ fn root_help_explains_example_shortcuts() {
     let output = cli(&["--no-color", "--help"]);
     let text = String::from_utf8(output.stdout).unwrap();
     for description in [
-        "-i, --input",
+        "--files PATH",
+        "-i, --requests",
         "-o, --output",
         "-j, --workers",
-        "PDF file or folder",
-        "New output file or dataset directory",
-        "extract pdf --help",
+        "New output directory",
+        "extract corpus --files",
+        "dataset assemble --base",
     ] {
         assert!(text.contains(description), "Missing help: {description}");
     }

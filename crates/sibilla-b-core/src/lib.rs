@@ -178,7 +178,7 @@ pub fn set_cpu_budget(seconds: u64) -> Result<()> {
     }
     Ok(())
 }
-/// Reject symlinks in every path component, including during races.
+/// Open a regular sample without following symlinks in any path component.
 pub fn open_sample(path: &std::path::Path) -> Result<std::fs::File> {
     use std::os::{fd::FromRawFd, unix::ffi::OsStrExt};
     #[repr(C)]
@@ -205,7 +205,11 @@ pub fn open_sample(path: &std::path::Path) -> Result<std::fs::File> {
     if fd < 0 {
         return Err(std::io::Error::last_os_error().into());
     }
-    Ok(unsafe { std::fs::File::from_raw_fd(fd as i32) })
+    let file = unsafe { std::fs::File::from_raw_fd(fd as i32) };
+    if !file.metadata()?.is_file() {
+        bail!("not a regular file");
+    }
+    Ok(file)
 }
 /// Read a regular input within size limits and return features or a fixed failure code.
 fn read_and_extract(job: &Job, extractor: &impl FormatExtractor) -> Extraction {
@@ -224,9 +228,6 @@ fn read_and_extract(job: &Job, extractor: &impl FormatExtractor) -> Extraction {
 /// Read at most one byte beyond the configured size ceiling, detecting file growth.
 pub fn read_sample(path: &std::path::Path, limit: u64) -> Result<Vec<u8>> {
     let file = open_sample(path)?;
-    if !file.metadata()?.is_file() {
-        bail!("not regular");
-    }
     let mut bytes = Vec::new();
     file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
     Ok(bytes)

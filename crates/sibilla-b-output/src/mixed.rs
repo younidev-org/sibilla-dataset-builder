@@ -16,6 +16,15 @@ use sibilla_b_schema::{
 };
 use std::sync::Arc;
 
+/// Resolve the on-disk snapshot name for a supported catalog kind.
+pub fn catalog_snapshot_name(kind: &str) -> Option<&'static str> {
+    match kind {
+        "requests" | "bfsort_sqlite" | "files" => Some("catalog.jsonl"),
+        "bfsort_query" => Some("catalog.json"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Column {
     pub id: String,

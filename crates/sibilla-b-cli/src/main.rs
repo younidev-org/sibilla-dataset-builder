@@ -19,7 +19,7 @@ use std::path::PathBuf;
     version,
     about = "Extract static file features and build reproducible datasets offline",
     arg_required_else_help = true,
-    after_help = "Common options\n  --files PATH        One file or a directory for corpus extraction\n  -i, --input PATH    PDF file or folder for extract pdf, or a feature table for dataset build\n  -o, --output PATH  New output file or dataset directory\n  -j, --workers N    Parallel extraction workers\n\nExamples:\n  sibilla-b extract corpus --files samples --type benign -o base\n  sibilla-b inspect base\n  sibilla-b dataset assemble --base base --assignments splits.jsonl -o dataset\n  sibilla-b schema --format elf\n  sibilla-b extract pdf --help"
+    after_help = "Corpus options\n  --files PATH         One file or a directory\n  -i, --requests PATH  JSONL request manifest\n  -o, --output PATH    New output directory\n  -j, --workers N      Parallel extraction workers\n\nExamples:\n  sibilla-b extract corpus --files samples --type benign -o base\n  sibilla-b inspect base --json\n  sibilla-b dataset assemble --base base --assignments splits.jsonl -o dataset\n  sibilla-b schema --format elf"
 )]
 struct Cli {
     /// Color output: enabled by default; auto detects terminals
@@ -58,12 +58,12 @@ enum Command {
     MixedWorker,
     /// List the format registry or print the typed schema of a feature view
     Schema(mixed::SchemaArgs),
-    /// Generate or validate commented configuration files
+    /// Generate or validate TOML for standalone table commands
     Config {
         #[command(subcommand)]
         command: config::ConfigCommand,
     },
-    /// Extract versioned feature tables using a config or an inline format command
+    /// Extract static features from a file, directory, manifest, or catalog
     #[command(subcommand_negates_reqs = true, args_conflicts_with_subcommands = true)]
     Extract {
         #[command(flatten)]
@@ -84,14 +84,14 @@ enum Command {
 }
 #[derive(Subcommand)]
 enum Format {
+    /// Extract static features into a hash-keyed corpus package
+    #[command(visible_alias = "mixed")]
+    Corpus(mixed::ExtractArgs),
     /// Extract PDF byte, structural and active-content indicators
     #[command(
         after_help = "Output format:\n  Use an output ending in .parquet or .csv.\n  For a filename without an extension, pass --format parquet or --format csv.\n  Input files are read-only. Output paths must be new.\n\nExamples:\n  sibilla-b extract pdf -i sample.pdf --type unknown -o features.parquet\n  sibilla-b extract pdf -i benign_pdf_candidates --type benign -o benign_pdf_output.parquet\n  sibilla-b extract pdf -i samples --type unknown -o features.csv -j 4\n  sibilla-b extract pdf -i samples --type unknown -o features.parquet --resume"
     )]
     Pdf(Extract),
-    /// Extract static features into a hash-keyed corpus package
-    #[command(visible_alias = "mixed")]
-    Corpus(mixed::ExtractArgs),
 }
 #[derive(Subcommand)]
 enum BenchmarkFormat {
@@ -100,10 +100,10 @@ enum BenchmarkFormat {
 }
 #[derive(Subcommand)]
 enum Dataset {
-    /// Validate tables, deduplicate samples and write train/validation/test splits
-    Build(Box<Build>),
-    /// Validate a mixed-format base package and publish frozen split memberships
+    /// Validate a corpus base and publish reproducible split memberships
     Assemble(mixed::AssembleArgs),
+    /// Build a dataset from standalone PDF extraction tables
+    Build(Box<Build>),
 }
 #[derive(Debug, Clone, Copy, ValueEnum, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -68,9 +68,6 @@ impl Reader {
 /// Open a regular ZIP file and reject duplicate member names.
 fn open(path: &Path) -> ReadResult<ZipArchive<BufReader<File>>> {
     let file = sibilla_b_core::open_sample(path).map_err(|_| "archive_open_failed")?;
-    if !file.metadata().is_ok_and(|m| m.is_file()) {
-        return Err("archive_open_failed");
-    }
     let archive = ZipArchive::new(BufReader::new(file)).map_err(|_| "invalid_zip_archive")?;
     if archive.has_duplicate_names() {
         return Err("duplicate_zip_member_names");

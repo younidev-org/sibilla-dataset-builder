@@ -11,10 +11,10 @@ sibilla-b inspect ./base --json --columns
 
 Files are discovered recursively, symlinks are skipped, and duplicate paths remain in the catalog snapshot. Classification uses content, including recognized shell shebangs. An unreadable or oversized file stops initial hashing. Use a request manifest with expected hashes to capture those cases in the outcome ledger.
 
-## Extract the 2020–2025 BFsort ZIP corpus
+## Extract sorted BFsort ZIPs
 
 ```sh
-sibilla-b extract corpus --bfsort-sqlite ./20-25-malware.sqlite \
+sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite \
   --root ./exports --type malicious -j 4 -o ./base
 ```
 

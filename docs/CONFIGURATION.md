@@ -1,4 +1,4 @@
-# TOML configuration
+# TOML configuration for standalone tables
 
 TOML applies to `extract pdf` and `dataset build`. Use the separate [corpus CLI](MIXED_FORMATS.md) for multi-format extraction and [split assembly](DATASET_PROTOCOL.md#publish-a-frozen-split).
 
@@ -10,7 +10,7 @@ sibilla-b extract --config extract.toml
 sibilla-b dataset build --config dataset.toml
 ```
 
-Edit paths and labels in the templates before checking or running them. See [PDF extraction TOML](../examples/config/extract-pdf.toml) and [dataset build TOML](../examples/config/dataset.toml).
+Edit paths and labels in the templates before checking or running them. See [PDF extraction TOML](../examples/config/extract-pdf.toml) and [standalone table dataset TOML](../examples/config/dataset.toml).
 
 Each file uses `config_version = 1` and `command = "extract"` or `command = "dataset"`. Explicit CLI flags override TOML, and `-i` replaces configured inputs. TOML paths are relative to the config file, while CLI paths are relative to the working directory. `config check` validates settings without opening samples or creating outputs.
 

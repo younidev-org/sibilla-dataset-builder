@@ -3,28 +3,21 @@
 
 mod archive;
 mod catalog;
+mod package;
 mod worker;
+
 use anyhow::{Context, Result, ensure};
-use catalog::Request;
 use clap::{ArgGroup, Args};
-use serde::Serialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use sibilla_b_output::{
-    Row,
-    mixed::{BaseMetadata, View, ViewRow, mask_schema, profile},
+    mixed::{View, profile},
     publish, registry,
 };
 use sibilla_b_schema::{
     Limits, StreamMode,
-    mixed::{COMMON_SCHEMA, CONTRACT, DETECTOR, FormatId, Observation, REGISTRY},
+    mixed::{COMMON_SCHEMA, CONTRACT, FormatId, REGISTRY},
 };
-use std::{
-    collections::BTreeMap,
-    fs::File,
-    io::{BufRead, BufReader, BufWriter, Write},
-    path::{Path, PathBuf},
-};
-use worker::visit_observations;
+use std::path::PathBuf;
 pub(crate) use worker::worker;
 
 const MIB: u64 = 1024 * 1024;
@@ -192,393 +185,30 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
     Ok(())
 }
 
-/// Resolve the input snapshot, extract observations, and publish the base package.
+/// Resolve runtime settings, extract into staging, and publish the completed base.
 pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
     let limits = args.policy.limits()?;
-    let input_root = args
-        .root
-        .as_ref()
-        .map(|path| path.canonicalize().context("resolve sample root"))
-        .transpose()?;
-    ensure!(
-        input_root.as_ref().is_none_or(|path| path.is_dir()),
-        "--root must be a directory"
-    );
     crate::interrupt::install()?;
     let staging = publish::new_directory(&args.output)?;
     let root = staging.path();
-    let label = args.label.and_then(crate::Label::value);
-    let (kind, catalog_name, mut requests) = if let Some(input) = args.files {
-        let name = "catalog.jsonl";
-        let progress = ui.progress("Hashing input files", None);
-        let requests =
-            catalog::loose_files(&input, &root.join(name), limits.max_size_bytes, label)?;
-        progress.finish_and_clear();
-        ("files", name, requests)
-    } else {
-        let input_root = input_root.as_deref().context("--root is required")?;
-        match (args.requests, args.bfsort_query, args.bfsort_sqlite) {
-            (Some(input), None, None) => {
-                let name = "catalog.jsonl";
-                copy_synced(&input, &root.join(name))?;
-                (
-                    "requests",
-                    name,
-                    catalog::requests(&root.join(name), input_root)?,
-                )
-            }
-            (None, Some(input), None) => {
-                let name = "catalog.json";
-                copy_synced(&input, &root.join(name))?;
-                (
-                    "bfsort_query",
-                    name,
-                    catalog::bfsort_query(&root.join(name), input_root, label)?,
-                )
-            }
-            (None, None, Some(database)) => {
-                let name = "catalog.jsonl";
-                catalog::snapshot_sqlite(&database, &root.join(name))?;
-                (
-                    "bfsort_sqlite",
-                    name,
-                    catalog::archive_requests(&root.join(name), input_root, label)?,
-                )
-            }
-            _ => anyhow::bail!("exactly one catalog input is required"),
-        }
-    };
-    let mut artifacts = BTreeMap::new();
-    if let Some(input) = args.additional_requests {
-        let name = "additional-requests.jsonl";
-        let snapshot = root.join(name);
-        copy_synced(&input, &snapshot)?;
-        for (id, request) in catalog::requests(
-            &snapshot,
-            input_root.as_deref().context("--root is required")?,
-        )? {
-            ensure!(
-                request
-                    .formats
-                    .iter()
-                    .any(|format| FormatId::CORPUS.contains(format)),
-                "additional requests must declare one of the seven corpus formats"
-            );
-            ensure!(
-                requests.insert(id, request).is_none(),
-                "duplicate SHA-256 across input catalogs"
-            );
-        }
-        artifacts.insert(name.into(), publish::sha256(&snapshot)?);
-    }
-    let unmatched_verdicts = if let Some(input) = args.clamav_results {
-        let name = "clamav.jsonl";
-        let snapshot = root.join(name);
-        copy_synced(&input, &snapshot)?;
-        let unmatched = catalog::attach_clamav(&snapshot, &mut requests)?;
-        artifacts.insert(name.into(), publish::sha256(&snapshot)?);
-        unmatched
-    } else {
-        0
-    };
-    let snapshot_id = publish::sha256(&root.join(catalog_name))?;
-    let mut requests: Vec<_> = requests.into_iter().collect();
-    if kind == "bfsort_sqlite" {
-        // Reuse parsed ZIP directories across adjacent members in each worker.
-        requests.sort_by(|(a_id, a), (b_id, b)| {
-            (
-                &a.source.path,
-                a.source.member.as_ref().map(|m| &m.name),
-                a_id,
-            )
-                .cmp(&(
-                    &b.source.path,
-                    b.source.member.as_ref().map(|m| &m.name),
-                    b_id,
-                ))
-        });
-    }
+    let catalog = catalog::freeze(&args, root, limits.max_size_bytes, ui)?;
     let password_file = args
         .password_file
         .map(|path| path.canonicalize())
         .transpose()?;
-    ensure!(
-        !requests.is_empty(),
-        "catalog contains no requested identities"
-    );
-    let features = registry::registry()?;
-    let spool = tempfile::tempdir_in(root)?;
-    let mut views = BTreeMap::new();
-    let mut counts = BTreeMap::<String, usize>::new();
-    let mut by_format = BTreeMap::<&str, Coverage>::new();
-    let progress = ui.progress("Extracting static features", Some(requests.len() as u64));
-    visit_observations(
-        &requests,
+    let (requested, usable) = package::write(
+        root,
+        catalog,
         args.workers as usize,
         limits,
         password_file.as_deref(),
-        |id, request, result, duration| {
-            crate::interrupt::check()?;
-            let ledger = ledger_row(id, request, &snapshot_id, &result, duration);
-            let status = ledger["extraction_status"]
-                .as_str()
-                .context("invalid extraction status")?;
-            *counts.entry(status.into()).or_default() += 1;
-            by_format
-                .entry(result.resolution.format.id())
-                .or_default()
-                .observe(request, status, result.usable());
-            if result.usable() {
-                let route = result.view();
-                if let std::collections::btree_map::Entry::Vacant(slot) = views.entry(route) {
-                    slot.insert(Spool::new(
-                        spool.path(),
-                        View::new(route, limits, &features),
-                    )?);
-                }
-                views
-                    .get_mut(&route)
-                    .context("missing feature spool")?
-                    .push(id, result)?;
-            }
-            progress.inc(1);
-            Ok(ledger)
-        },
-        &root.join("outcomes.parquet"),
-    )?;
-    progress.finish_and_clear();
-    let finalizing = ui.progress("Writing feature views and masks", Some(views.len() as u64));
-    let mut metadata = BTreeMap::new();
-    for (_, spool) in views {
-        crate::interrupt::check()?;
-        let name = spool.view.name().to_owned();
-        let features = format!("features/{name}.parquet");
-        let masks = format!("masks/{name}.parquet");
-        metadata.insert(
-            name,
-            spool.publish(&root.join(&features), &root.join(&masks))?,
-        );
-        for path in [features, masks] {
-            artifacts.insert(path.clone(), publish::sha256(&root.join(path))?);
-        }
-        finalizing.inc(1);
-    }
-    spool.close()?;
-    finalizing.finish_and_clear();
-    let usable: usize = metadata.values().map(|view| view.rows).sum();
-    publish::json(
-        &root.join("report.json"),
-        &json!({
-            "requested_identities": requests.len(), "usable_rows": usable,
-            "catalog_occurrences": requests.iter().map(|(_, request)| request.occurrences).sum::<usize>(),
-            "outcomes": counts, "policy": "retain_verified_common_features",
-            "by_format": by_format,
-            "unmatched_clamav_verdicts": unmatched_verdicts,
-        }),
-    )?;
-    for path in [catalog_name, "outcomes.parquet", "report.json"] {
-        artifacts.insert(path.into(), publish::sha256(&root.join(path))?);
-    }
-    let extractor_version = env!("CARGO_PKG_VERSION");
-    publish::json(
-        &root.join("base_metadata.json"),
-        &BaseMetadata {
-            contract: CONTRACT.into(),
-            format_registry: REGISTRY.into(),
-            detector: DETECTOR.into(),
-            extractor_version: extractor_version.into(),
-            catalog_snapshot: snapshot_id,
-            catalog_kind: kind.into(),
-            common_schema_id: COMMON_SCHEMA.into(),
-            limits,
-            extraction_profile_sha256: publish::fingerprint(&profile(limits, extractor_version))?,
-            requested_identities: requests.len(),
-            views: metadata,
-            artifact_sha256: artifacts,
-        },
+        ui,
     )?;
     crate::interrupt::check()?;
     publish::directory(staging, &args.output)?;
     ui.success(&format!(
-        "Published {} outcomes and {usable} usable feature rows to {}",
-        requests.len(),
+        "Published {requested} outcomes and {usable} usable feature rows to {}",
         args.output.display()
     ));
     Ok(())
-}
-
-#[derive(Default, Serialize)]
-struct Coverage {
-    requested: usize,
-    usable: usize,
-    labels: BTreeMap<&'static str, usize>,
-    outcomes: BTreeMap<String, usize>,
-    clamav: BTreeMap<String, usize>,
-}
-
-impl Coverage {
-    /// Aggregate extraction, label, and scanner coverage for one outcome.
-    fn observe(&mut self, request: &Request, outcome: &str, usable: bool) {
-        self.requested += 1;
-        self.usable += usize::from(usable);
-        let label = match request.label {
-            Some(0) => "benign",
-            Some(1) => "malicious",
-            _ => "unknown",
-        };
-        *self.labels.entry(label).or_default() += 1;
-        *self.outcomes.entry(outcome.into()).or_default() += 1;
-        *self
-            .clamav
-            .entry(request.clamav_status.id().into())
-            .or_default() += 1;
-    }
-}
-
-/// Copy a regular input manifest into the staged, durable snapshot.
-fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
-    let mut source = File::open(source)?;
-    ensure!(
-        source.metadata()?.is_file(),
-        "catalog must be a regular file"
-    );
-    let mut destination = File::create_new(destination)?;
-    std::io::copy(&mut source, &mut destination)?;
-    destination.sync_all()?;
-    Ok(())
-}
-
-/// Build the outcome row separately from model feature values.
-fn ledger_row(
-    id: &str,
-    request: &Request,
-    snapshot: &str,
-    result: &Observation,
-    duration: u64,
-) -> Row {
-    let resolution = &result.resolution;
-    let view = result
-        .usable()
-        .then(|| result.view().map_or("common", FormatId::id));
-    let schema = result.usable().then(|| {
-        result
-            .view()
-            .and_then(FormatId::schema)
-            .unwrap_or(COMMON_SCHEMA)
-    });
-    let catalog_formats = request
-        .formats
-        .iter()
-        .map(|format| format.id())
-        .collect::<Vec<_>>()
-        .join("|");
-    let local_formats = resolution
-        .local_candidates
-        .iter()
-        .map(|format| format.id())
-        .collect::<Vec<_>>()
-        .join("|");
-    let pdf = result.pdf.as_deref();
-    BTreeMap::from([
-        ("sample_id".into(), json!(id)),
-        ("label".into(), json!(request.label)),
-        (
-            "is_malware".into(),
-            json!(request.label.map(|label| label == 1)),
-        ),
-        ("clamav_status".into(), json!(request.clamav_status)),
-        (
-            "is_detected".into(),
-            json!(request.clamav_status.is_detected()),
-        ),
-        ("year".into(), json!(request.year)),
-        ("label_source".into(), json!(request.label_source)),
-        ("catalog_snapshot".into(), json!(snapshot)),
-        (
-            "catalog_occurrence_count".into(),
-            json!(request.occurrences),
-        ),
-        ("catalog_format_candidates".into(), json!(catalog_formats)),
-        ("format_id".into(), json!(resolution.format)),
-        ("format_family".into(), json!(resolution.format.family())),
-        ("format_registry".into(), json!(REGISTRY)),
-        ("local_format_candidates".into(), json!(local_formats)),
-        (
-            "local_detector_evidence".into(),
-            json!(resolution.evidence.join("|")),
-        ),
-        ("local_mime_type".into(), json!(resolution.mime_type)),
-        ("feature_schema_id".into(), json!(schema)),
-        ("view_id".into(), json!(view)),
-        ("identity_verified".into(), json!(result.common.is_some())),
-        ("extraction_status".into(), json!(result.status)),
-        ("failure_stage".into(), json!(result.failure_stage)),
-        ("failure_reason".into(), json!(result.reason)),
-        (
-            "pdf_stream_decode_status".into(),
-            json!(pdf.and_then(|pdf| pdf.stream_decode_status.as_deref())),
-        ),
-        (
-            "pdf_payload_status".into(),
-            json!(
-                pdf.and_then(|pdf| pdf.malware.as_ref())
-                    .map(|analysis| &analysis.payload_status)
-            ),
-        ),
-        ("duration_ms".into(), Value::from(duration)),
-    ])
-}
-
-struct Spool {
-    view: View,
-    writer: BufWriter<File>,
-    path: PathBuf,
-    count: usize,
-}
-
-impl Spool {
-    /// Open a scratch spool for one feature schema.
-    fn new(directory: &Path, view: View) -> Result<Self> {
-        let path = directory.join(view.name());
-        let writer = BufWriter::new(File::create_new(&path)?);
-        Ok(Self {
-            view,
-            writer,
-            path,
-            count: 0,
-        })
-    }
-
-    /// Serialize one feature row and its masks to the spool.
-    fn push(&mut self, id: &str, observation: Observation) -> Result<()> {
-        let row = self.view.row(id, observation)?;
-        serde_json::to_writer(&mut self.writer, &row)?;
-        writeln!(&mut self.writer)?;
-        self.count += 1;
-        Ok(())
-    }
-
-    /// Stream a completed spool into its feature and mask Parquet tables.
-    fn publish(
-        mut self,
-        values: &Path,
-        masks: &Path,
-    ) -> Result<sibilla_b_output::mixed::ViewMetadata> {
-        self.writer.flush()?;
-        let rows = || -> Result<_> {
-            Ok(BufReader::new(File::open(&self.path)?)
-                .lines()
-                .map(|line| -> Result<ViewRow> {
-                    crate::interrupt::check()?;
-                    Ok(serde_json::from_str(&line?)?)
-                }))
-        };
-        sibilla_b_output::write(
-            values,
-            self.view.schema(),
-            rows()?.map(|row| Ok(row?.values)),
-        )?;
-        sibilla_b_output::write(masks, mask_schema(), rows()?.map(|row| row?.masks()))?;
-        Ok(self.view.metadata(self.count))
-    }
 }

@@ -10,7 +10,7 @@
     <a href="docs/README.md"><img src="https://img.shields.io/badge/Documentation%20Hub-0969DA?style=for-the-badge&amp;logo=mdbook&amp;logoColor=white" alt="Open the Sibilla Dataset Builder documentation hub"></a>
   </p>
 
-  <p>A Rust CLI for extracting static file features and assembling reproducible datasets.</p>
+  <p>A Rust CLI for static feature extraction and reproducible multi-format datasets.</p>
 
   <p align="center">
     <a href="#features">Features</a> •
@@ -28,7 +28,7 @@
 - Read loose files, JSONL manifests, BFsort objects, and cataloged ZIP members.
 - Publish SHA-256 keyed Parquet views, observation masks, and an outcome ledger with labels, provenance, and optional ClamAV results.
 - Assemble reproducible train, validation, and test memberships using frozen assignments or catalog years.
-- Use the dedicated PDF tools for CSV output, checkpointed extraction, and throughput benchmarks.
+- Inspect package integrity, extraction outcomes, and feature schemas from the CLI.
 
 > [!CAUTION]
 > Use a dedicated VM or container for untrusted files. Sibilla B reads files statically. See [security limits](SECURITY.md).
@@ -49,11 +49,11 @@ sibilla-b inspect ./base --json
 For sorted BFsort ZIP exports, use the SQLite catalog to locate and verify each member.
 
 ```sh
-sibilla-b extract corpus --bfsort-sqlite ./20-25-malware.sqlite \
+sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite \
   --root ./exports --type malicious -j 4 -o ./malware-base
 ```
 
-Use `--stream-mode decoded` to enable bounded optional measurements such as PDF payload analysis and Office VBA and XLM analysis. See the [corpus guide](docs/MIXED_FORMATS.md) for format coverage, ZIP passwords, per-file labels, and missing values.
+Corpus extraction defaults to structural measurements. Use `--stream-mode decoded` to enable supported decoded measurements under configured limits. See the [corpus guide](docs/MIXED_FORMATS.md) for per-format coverage, ZIP passwords, per-file labels, and ClamAV verdicts.
 
 ### Assemble a dataset
 
@@ -63,7 +63,7 @@ Supply one assignment per selected SHA-256 in `splits.jsonl`, with `sample_id` a
 sibilla-b dataset assemble --base ./base --assignments ./splits.jsonl -o ./dataset
 ```
 
-For a dated catalog, use `--validation-year` and `--test-year` to derive chronological splits. For the PDF-only table workflow, see the [CLI guide](docs/USAGE.md) and [configuration reference](docs/CONFIGURATION.md).
+For a dated catalog, use `--validation-year` and `--test-year` to derive chronological splits. See the [dataset protocol](docs/DATASET_PROTOCOL.md#publish-a-frozen-split) for assignment validation and output artifacts.
 
 ## Development
 
@@ -76,19 +76,19 @@ Building from source requires Rust 1.88+ and Cargo. Run commands from the reposi
 | Run tests | `cargo nextest run --workspace --all-targets --locked` |
 | Check formatting | `cargo fmt --all --check` |
 | Run Clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` |
-| Generate safe fixtures | `cargo run -p sibilla-b-pdf --example generate_fixtures -- .local/demo/samples` |
+| Try two formats with local sample files | [Corpus demonstration](docs/USAGE.md#try-a-two-format-corpus) |
 
 ## Guides
 
-Choose a guide by task, or browse the complete [documentation hub](docs/README.md):
+Browse the [documentation hub](docs/README.md) or start with a task below.
 
 | I want to… | Start here |
 | --- | --- |
-| Extract PDFs, resume, or try sample commands | [CLI usage](docs/USAGE.md) |
-| Extract a corpus from loose files or BFsort exports | [Mixed-format extraction](docs/MIXED_FORMATS.md) |
-| Combine tables and create reliable splits | [Build a dataset](docs/DATASET_PROTOCOL.md) |
-| Understand missing values and output columns | [Read the feature table](docs/FEATURE_SCHEMA.md) |
-| Handle untrusted PDFs safely | [Security](SECURITY.md) |
+| Find commands for extraction, inspection, and assembly | [CLI usage](docs/USAGE.md) |
+| Extract a corpus from loose files or BFsort exports | [Corpus extraction](docs/MIXED_FORMATS.md) |
+| Assemble and audit dataset splits | [Build a dataset](docs/DATASET_PROTOCOL.md) |
+| Understand missing values and output columns | [Feature schema](docs/FEATURE_SCHEMA.md) |
+| Handle untrusted files safely | [Security](SECURITY.md) |
 | Use a packaged executable | [Releases](docs/RELEASES.md) |
 
 ## Tech stack
@@ -97,7 +97,6 @@ Choose a guide by task, or browse the complete [documentation hub](docs/README.m
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.88%2B-000000?style=for-the-badge&amp;logo=rust&amp;logoColor=white" alt="Rust 1.88 or newer"></a>
   <a href="https://www.kernel.org/"><img src="https://img.shields.io/badge/Linux-5.6%2B-FCC624?style=for-the-badge&amp;logo=linux&amp;logoColor=black" alt="Linux 5.6 or newer"></a>
   <a href="https://docs.rs/clap/4.6.7/clap/"><img src="https://img.shields.io/badge/clap-4.6.7-4479A1?style=for-the-badge" alt="clap 4.6.7 CLI argument parsing"></a>
-  <a href="https://docs.rs/lopdf/0.46.0/lopdf/"><img src="https://img.shields.io/badge/lopdf-0.46.0-4479A1?style=for-the-badge" alt="lopdf 0.46.0 static PDF parsing"></a>
   <a href="https://arrow.apache.org/"><img src="https://img.shields.io/badge/Apache_Arrow-60.1.0-D22128?style=for-the-badge" alt="Apache Arrow 60.1.0 typed tables"></a>
   <a href="https://parquet.apache.org/"><img src="https://img.shields.io/badge/Apache_Parquet-60.1.0-D22128?style=for-the-badge" alt="Apache Parquet 60.1.0 table storage"></a>
   <a href="https://docs.rs/indicatif/0.18.6/indicatif/"><img src="https://img.shields.io/badge/indicatif-0.18.6-4479A1?style=for-the-badge" alt="indicatif 0.18.6 terminal progress"></a>

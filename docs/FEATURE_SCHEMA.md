@@ -1,6 +1,6 @@
 # Feature schema
 
-Use `sibilla-b schema --format <format> --stream-mode <mode>` for corpus field definitions. For PDF tables, use `sibilla-b inspect <table> --columns` for canonical IDs, roles, and units. See the [format registry](../crates/sibilla-b-schema/src/mixed.rs), [PDF measurement definitions](../crates/sibilla-b-schema/src/lib.rs), and [PDF column annotations](../crates/sibilla-b-output/src/registry_annotations.json) for exact semantics.
+Use `sibilla-b schema` to list registered formats. Use `sibilla-b schema --format <format> --stream-mode <mode>` for field definitions and `sibilla-b inspect <base> --columns` for the views published by a run. The [format registry](../crates/sibilla-b-schema/src/mixed.rs) defines the typed measurements.
 
 ## Corpus observations
 
@@ -33,6 +33,8 @@ Decoded mode attempts to decompress VBA source in DOC, XLS, PPT, and DOCX and re
 PPT coverage is limited to exposed compound-file VBA streams. Compiled VBA p-code, arbitrary nested attachments, and non-BIFF8 XLM workbooks are outside the relevant analysis scopes. B unpacks supported encodings and compression statically. Runtime string construction, computed commands, and encrypted payloads can remain opaque. A parse failure alone does not establish obfuscation.
 
 ## Standalone PDF tables
+
+Use `sibilla-b inspect <table> --columns` for canonical IDs, roles, and units. See the [PDF measurement definitions](../crates/sibilla-b-schema/src/lib.rs) and [column annotations](../crates/sibilla-b-output/src/registry_annotations.json) for exact semantics.
 
 The standalone schema is `pdf-v5`. It includes `sample_id`, caller-supplied `label`, extraction diagnostics, shared measurements, and PDF columns. CSV represents null with `\N` and escapes leading backslashes in strings. Parquet stores typed nulls.
 
