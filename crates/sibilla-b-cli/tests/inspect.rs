@@ -46,7 +46,7 @@ fn inspect_reports_full_table() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["rows"], 1501);
     assert_eq!(report["statuses"]["partial"], 1501);
-    assert_eq!(report["errors"]["pdf_parse_failed"], 1501);
+    assert_eq!(report["errors"]["pdf_parse_invalid_xref"], 1501);
     assert_eq!(report["sample_errors"].as_array().unwrap().len(), 5);
     assert!(
         report["missing"]["extraction_format_features_page_count"]

@@ -82,7 +82,7 @@ impl Checkpoint {
     }
 
     pub(super) fn read(&mut self, index: usize, id: &str) -> Result<(Observation, u64)> {
-        if index % BATCH_SIZE == 0 {
+        if index.is_multiple_of(BATCH_SIZE) {
             self.reader = Some(BufReader::new(File::open(batch_path(
                 &self.root,
                 index / BATCH_SIZE,
@@ -171,7 +171,7 @@ pub(super) fn directory(output: &Path) -> Result<PathBuf> {
 }
 
 fn batch_last(index: usize, total: usize) -> bool {
-    (index + 1) % BATCH_SIZE == 0 || index + 1 == total
+    (index + 1).is_multiple_of(BATCH_SIZE) || index + 1 == total
 }
 
 fn batch_path(root: &Path, batch: usize) -> PathBuf {

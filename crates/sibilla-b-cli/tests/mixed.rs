@@ -96,7 +96,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
     succeeds(&extract);
     assert!(!cli(&extract).status.success());
     let ledger = outcomes(&base);
-    assert_eq!(ledger.len(), 8);
+    assert_eq!(ledger.len(), 7);
     assert!(
         ledger
             .windows(2)

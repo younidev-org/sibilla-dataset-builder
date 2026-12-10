@@ -57,7 +57,9 @@ Corpus extraction defaults to structural measurements. Use `--stream-mode decode
 
 ### Hand off to Sibilla C
 
-Pass the complete `malware-base` directory to Sibilla C for curation and temporal balancing, along with the SQLite catalog if it needs the original occurrence and collection records. The package contains format-specific feature Parquet files, observation masks, `outcomes.parquet`, and the frozen manifest. Join on `sample_id` in Parquet and `sha256` in SQLite.
+Pass the complete base directory to Sibilla C for offline dataset auditing and split assignment. The package contains format-specific feature Parquet files, observation masks, `outcomes.parquet`, and the frozen manifest. Consult the SQLite catalog for occurrence dates and collection records. Join on `sample_id` in Parquet and `sha256` in SQLite.
+
+Freeze the split before computing training weights. Keep the unweighted training set as a baseline for any temporal weighting experiment. Use explicit assignments when the corpus pairs dated malware with undated benign reference files.
 
 ### Assemble a dataset
 
