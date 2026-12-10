@@ -1,6 +1,6 @@
 # Corpus extraction
 
-`extract corpus` (alias `extract mixed`) produces one outcome per requested SHA-256 and one feature row per usable observation. Use one of the inputs below. Use a new output directory. Publication is atomic. If extraction is interrupted, rerun the command.
+`extract corpus` (alias `extract mixed`) produces one outcome per requested SHA-256 and one feature row per usable observation. Use one of the inputs below. Use a new output directory. Publication is atomic. Pass `--resume` on the first run to save checkpoints. After interruption, repeat the command with the same output, inputs, extraction settings, and binary. The worker count can change. Completed batches are reused, and the final Parquet package is published atomically.
 
 ## Extract loose files
 
@@ -18,9 +18,9 @@ sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite \
   --archive-root ./exports -j 4 -o ./base
 ```
 
-This input uses `sibilla_b_manifest` in a read-only SQLite inventory with `PRAGMA user_version = 6`. It requires the `sqlite3` CLI with `-safe` support. It selects ELF, XLS, DOCX, shell, PPT, PDF, and DOC.
+This input uses `sibilla_b_manifest` in a read-only SQLite inventory with `PRAGMA user_version = 6`. It requires the `sqlite3` CLI with `-safe` support. The default corpus contains ELF, XLS, XLSX, DOCX, shell, PPT, PDF, and DOC. Use `--format pdf` for the PDF baseline and `--year 2022,2023` to select archive years. Both options accept repeated values and also work with the legacy SQLite input.
 
-Under the archive root, keep the relative paths listed in the view, such as `2022-malware-export/pdf.zip`. Sibilla B looks up the exact `export_member_path` inside the ZIP and chooses the extractor from `detected_format`. It checks actual archive and member availability at extraction time, so the legacy `payload_available_locally` field has no effect. Pass `--password-file ./zip-password.txt` for password-protected exports.
+Under the archive root, keep the relative paths listed in the view, such as `2022-malware-export/pdf.zip`. Sibilla B looks up the exact `export_member_path` inside the ZIP and uses `detected_format` to choose an extractor. When the bytes confirm the container but lack evidence for the catalog subtype, the sample goes into the generic CFB or ZIP view. The catalog format remains in the outcome ledger. It checks actual archive and member availability at extraction time, so the legacy `payload_available_locally` field has no effect. Pass `--password-file ./zip-password.txt` for password-protected exports.
 
 Each SHA-256 gets one outcome and at most one feature row. Sibilla B tries indexed copies in year and path order until it verifies the byte size and SHA-256. If every copy fails, the outcome records the first failure. The ledger uses the earliest indexed year when a year is available. The frozen `catalog.jsonl` retains all selected member rows and their provenance.
 
@@ -33,7 +33,20 @@ sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite \
   --root ./exports --type malicious -j 4 -o ./base
 ```
 
-The legacy input reads `export_entries` and `occurrences`. It resolves ZIP paths under `<root>/<year>-malware-export/` and uses the caller-supplied label. Add `--additional-requests ./benign.jsonl` for loose files under the same root. These rows need a declared corpus format and a SHA-256 distinct from the archive requests.
+The legacy input reads `export_entries` and `occurrences`. It resolves ZIP paths under `<root>/<year>-malware-export/` and uses the caller-supplied label.
+
+### Add loose benign samples
+
+Both SQLite inputs accept a supplemental request manifest and an independent file root.
+
+```sh
+sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite \
+  --archive-root ./exports --format pdf --year 2022,2023 \
+  --additional-requests ./benign.jsonl --additional-root ./benign-pdfs \
+  --resume -j 4 -o ./pdf-base
+```
+
+Each JSONL row needs an expected SHA-256, a path relative to the supplemental root, and a supported `format_id`. Use `label: 0` for benign samples and attach an optional `clamav_status` from a recorded scan. Supplemental hashes must be distinct from the selected archive requests. Format filters apply to both inputs. Year filters retain supplemental rows with no year, so an undated benign reference cohort can accompany a dated malware cohort.
 
 ### Attach ClamAV results
 
@@ -55,7 +68,7 @@ sibilla-b extract corpus -i requests.jsonl --root ./samples -o ./manifest-base
 
 Use a full BFsort query JSON export with occurrence rows. The command freezes it and reads `objects/<first-two-hex>/<sha256>`.
 
-A request manifest is JSONL with one row per `sample_id` and a relative `path` under `--root`. Optional fields are `label` (0, 1, or null), `label_source`, `format_id`, `occurrence_ids`, and `year`. Supply upstream format evidence for files such as shebang-free shell scripts. Catalog and local evidence can produce an ambiguous route; usable shared features can still be published.
+A request manifest is JSONL with one row per `sample_id` and a relative `path` under `--root`. Optional fields are `label` (0, 1, or null), `label_source`, `format_id`, `occurrence_ids`, `year`, and `clamav_status`. Supply upstream format evidence for files such as shebang-free shell scripts. Catalog and local evidence can produce an ambiguous route; usable shared features can still be published.
 
 ## Choose an extraction profile
 
@@ -86,4 +99,4 @@ See the [feature schema](FEATURE_SCHEMA.md) for [Office macro coverage and obfus
 | `clamav.jsonl`, `additional-requests.jsonl` | Optional input snapshots |
 | `base_metadata.json`, `report.json` | Contract, schemas, observation profile, checksums, and coverage |
 
-`inspect` validates the package and reconciles outcomes, features, and masks. Join tables by `sample_id`. Continue with [frozen splits](DATASET_PROTOCOL.md#publish-a-frozen-split).
+`inspect` validates the package and reconciles outcomes, features, and masks. The report summarizes failure reasons by resolved format and by catalog format, year, class, and ClamAV verdict together. Join tables by `sample_id`. Continue with [frozen splits](DATASET_PROTOCOL.md#publish-a-frozen-split).

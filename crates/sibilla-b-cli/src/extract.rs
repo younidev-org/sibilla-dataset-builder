@@ -362,7 +362,7 @@ pub fn run(mut args: Extract, ui: &crate::ui::Ui) -> Result<()> {
 }
 
 /// Synchronize and atomically replace a checkpoint manifest or sample record.
-fn atomic_record(path: &Path, value: &impl serde::Serialize) -> Result<()> {
+pub(crate) fn atomic_record(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     use std::io::Write;
     let parent = path.parent().context("checkpoint parent")?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
@@ -374,7 +374,7 @@ fn atomic_record(path: &Path, value: &impl serde::Serialize) -> Result<()> {
     Ok(())
 }
 /// Acquire an exclusive process lock for a non-symlink checkpoint directory.
-fn checkpoint_lock(path: &Path) -> Result<std::fs::File> {
+pub(crate) fn checkpoint_lock(path: &Path) -> Result<std::fs::File> {
     if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
         bail!("checkpoint must not be a symlink");
     }

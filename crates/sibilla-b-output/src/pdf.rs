@@ -60,19 +60,22 @@ pub fn row(record: &Record) -> Result<Row> {
     let stage = match record.extraction.error_code.as_deref() {
         Some("size_limit" | "input_read_failed") => Some("read"),
         Some("invalid_magic") => Some("format"),
-        Some("pdf_parse_failed" | "pdf_password_required") => Some("parse"),
+        Some(code) if code.starts_with("pdf_parse_") || code == "pdf_password_required" => {
+            Some("parse")
+        }
         Some(code)
             if code == "stream_measurement_unavailable"
                 || code.split('|').all(|c| {
-                    matches!(
-                        c,
-                        "invalid_filter_chain"
-                            | "unsupported_stream_filter"
-                            | "decode_budget_exceeded"
-                            | "malformed_stream"
-                            | "feature_depth_limit"
-                            | "malware_analysis_incomplete"
-                    )
+                    c.starts_with("pdf_analysis_")
+                        || matches!(
+                            c,
+                            "invalid_filter_chain"
+                                | "unsupported_stream_filter"
+                                | "decode_budget_exceeded"
+                                | "malformed_stream"
+                                | "feature_depth_limit"
+                                | "malware_analysis_incomplete"
+                        )
                 }) =>
         {
             Some("features")

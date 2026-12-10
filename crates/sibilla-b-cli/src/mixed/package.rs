@@ -4,6 +4,7 @@
 //! Write an outcome ledger, format views and their metadata into a staged package.
 use super::{
     catalog::{Catalog, Request},
+    checkpoint::Checkpoint,
     worker::visit_observations,
 };
 use anyhow::Result;
@@ -32,6 +33,7 @@ pub(super) fn write(
     workers: usize,
     limits: Limits,
     password_file: Option<&Path>,
+    checkpoint: Option<&mut Checkpoint>,
     ui: &crate::ui::Ui,
 ) -> Result<(usize, usize)> {
     let Catalog {
@@ -46,12 +48,14 @@ pub(super) fn write(
     let mut views = BTreeMap::new();
     let mut counts = BTreeMap::<String, usize>::new();
     let mut by_format = BTreeMap::<&str, Coverage>::new();
+    let mut by_cohort = BTreeMap::<_, Coverage>::new();
     let progress = ui.progress("Extracting static features", Some(requests.len() as u64));
     visit_observations(
         &requests,
         workers,
         limits,
         password_file,
+        checkpoint,
         |id, request, result, duration| {
             crate::interrupt::check()?;
             let status = result.status.id();
@@ -60,7 +64,21 @@ pub(super) fn write(
             by_format
                 .entry(result.resolution.format.id())
                 .or_default()
-                .observe(request, status, result.usable());
+                .observe(request, &result);
+            let catalog_format = request.declared_format.or_else(|| {
+                (request.formats.len() == 1)
+                    .then(|| request.formats.first().copied())
+                    .flatten()
+            });
+            by_cohort
+                .entry((
+                    catalog_format.unwrap_or(result.resolution.format).id(),
+                    request.year,
+                    request.label,
+                    request.clamav_status.id(),
+                ))
+                .or_default()
+                .observe(request, &result);
             if result.usable() {
                 let route = result.view();
                 let view = match views.entry(route) {
@@ -97,13 +115,24 @@ pub(super) fn write(
     spool.close()?;
     finalizing.finish_and_clear();
     let usable: usize = metadata.values().map(|view| view.rows).sum();
+    let by_cohort: Vec<_> = by_cohort
+        .into_iter()
+        .map(|((format, year, is_malware, clamav_status), coverage)| {
+            json!({
+                "catalog_format": format, "year": year,
+                "is_malware": is_malware.map(|label| label == 1), "clamav_status": clamav_status,
+                "requested": coverage.requested, "usable": coverage.usable,
+                "outcomes": coverage.outcomes, "failure_reasons": coverage.failure_reasons,
+            })
+        })
+        .collect();
     publish::json(
         &root.join("report.json"),
         &json!({
             "requested_identities": requests.len(), "usable_rows": usable,
             "catalog_occurrences": requests.iter().map(|(_, request)| request.occurrences).sum::<usize>(),
             "outcomes": counts, "policy": "retain_verified_common_features",
-            "by_format": by_format,
+            "by_format": by_format, "by_cohort": by_cohort,
             "unmatched_clamav_verdicts": unmatched_verdicts,
         }),
     )?;
@@ -138,20 +167,26 @@ struct Coverage {
     labels: BTreeMap<&'static str, usize>,
     outcomes: BTreeMap<String, usize>,
     clamav: BTreeMap<String, usize>,
+    failure_reasons: BTreeMap<String, usize>,
 }
 
 impl Coverage {
     /// Aggregate extraction, label, and scanner coverage for one outcome.
-    fn observe(&mut self, request: &Request, outcome: &str, usable: bool) {
+    fn observe(&mut self, request: &Request, result: &Observation) {
         self.requested += 1;
-        self.usable += usize::from(usable);
+        self.usable += usize::from(result.usable());
         let label = match request.label {
             Some(0) => "benign",
             Some(1) => "malicious",
             _ => "unknown",
         };
         *self.labels.entry(label).or_default() += 1;
-        *self.outcomes.entry(outcome.into()).or_default() += 1;
+        *self.outcomes.entry(result.status.id().into()).or_default() += 1;
+        if let Some(reasons) = &result.reason {
+            for reason in reasons.split('|') {
+                *self.failure_reasons.entry(reason.into()).or_default() += 1;
+            }
+        }
         *self
             .clamav
             .entry(request.clamav_status.id().into())

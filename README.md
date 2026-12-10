@@ -24,7 +24,7 @@
 
 ## Features
 
-- Extract static features for ELF, XLS, DOCX, shell, PPT, PDF, and DOC using content and catalog evidence.
+- Extract static features for ELF, XLS, XLSX, DOCX, shell, PPT, PDF, and DOC using content and catalog evidence.
 - Read loose files, JSONL manifests, BFsort objects, and cataloged ZIP members.
 - Publish SHA-256 keyed Parquet views, observation masks, and an outcome ledger with labels, provenance, and optional ClamAV results.
 - Assemble reproducible train, validation, and test memberships using frozen assignments or catalog years.

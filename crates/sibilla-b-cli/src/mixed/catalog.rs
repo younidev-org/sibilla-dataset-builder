@@ -84,7 +84,11 @@ pub(super) fn freeze(
     let mut requests = match source {
         Source::Files => {
             let progress = ui.progress("Hashing input files", None);
-            let requests = loose_files(input, &snapshot, limit, label)?;
+            let checkpoint = args
+                .resume
+                .then(|| super::checkpoint::directory(&args.output))
+                .transpose()?;
+            let requests = loose_files(input, &snapshot, checkpoint.as_deref(), limit, label)?;
             progress.finish_and_clear();
             requests
         }
@@ -97,10 +101,10 @@ pub(super) fn freeze(
             bfsort_query(&snapshot, sample_root()?, label)?
         }
         Source::BfsortSqlite => {
-            snapshot_sqlite(input, &snapshot)?;
+            snapshot_sqlite(input, &snapshot, args)?;
             archive_requests(&snapshot, sample_root()?, label)?
         }
-        Source::Inventory => inventory::freeze(input, &snapshot, sample_root()?)?,
+        Source::Inventory => inventory::freeze(input, &snapshot, sample_root()?, args)?,
     };
     let snapshot_id = publish::sha256(&snapshot)?;
     let mut artifacts = BTreeMap::from([(name.into(), snapshot_id.clone())]);
@@ -109,7 +113,14 @@ pub(super) fn freeze(
         let name = "additional-requests.jsonl";
         let snapshot = staging.join(name);
         copy_synced(input, &snapshot)?;
-        add_requests(&mut requests, &snapshot, sample_root()?)?;
+        let additional_root = args
+            .additional_root
+            .as_ref()
+            .map(|path| path.canonicalize().context("resolve supplemental root"))
+            .transpose()?;
+        let root = additional_root.as_deref().map_or_else(sample_root, Ok)?;
+        ensure!(root.is_dir(), "supplemental root must be a directory");
+        add_requests(&mut requests, &snapshot, root, args)?;
         artifacts.insert(name.into(), publish::sha256(&snapshot)?);
     }
     let unmatched_verdicts = if let Some(input) = &args.clamav_results {
@@ -153,15 +164,28 @@ pub(super) fn freeze(
 }
 
 /// Merge supplemental loose-file requests with distinct identities and corpus formats.
-fn add_requests(all: &mut BTreeMap<String, Request>, snapshot: &Path, root: &Path) -> Result<()> {
+fn add_requests(
+    all: &mut BTreeMap<String, Request>,
+    snapshot: &Path,
+    root: &Path,
+    args: &ExtractArgs,
+) -> Result<()> {
     for (id, request) in requests(snapshot, root)? {
         ensure!(
             request
                 .formats
                 .iter()
                 .any(|format| FormatId::CORPUS.contains(format)),
-            "additional requests must declare one of the seven corpus formats"
+            "additional requests must declare a supported corpus format"
         );
+        // Allow undated supplemental samples in a selected archive-year cohort.
+        if (!args.formats.is_empty() && !args.formats.iter().any(|f| request.formats.contains(f)))
+            || request
+                .year
+                .is_some_and(|year| !args.years.is_empty() && !args.years.contains(&year))
+        {
+            continue;
+        }
         ensure!(
             all.insert(id, request).is_none(),
             "duplicate SHA-256 across input catalogs"
@@ -183,7 +207,7 @@ fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Serialize)]
 pub(super) struct Request {
     pub source: Input,
     pub alternate_sources: Vec<Input>,
@@ -226,6 +250,8 @@ struct RequestRow {
     year: Option<u16>,
     format_id: Option<FormatId>,
     #[serde(default)]
+    clamav_status: ClamavStatus,
+    #[serde(default)]
     occurrence_ids: Vec<String>,
 }
 
@@ -259,6 +285,7 @@ struct LooseEntry<'a> {
 fn loose_files(
     input: &Path,
     snapshot: &Path,
+    checkpoint: Option<&Path>,
     limit: u64,
     label: Option<u8>,
 ) -> Result<BTreeMap<String, Request>> {
@@ -282,6 +309,9 @@ fn loose_files(
     let mut writer = BufWriter::new(File::create_new(snapshot)?);
     for path in paths {
         crate::interrupt::check()?;
+        if checkpoint.is_some_and(|checkpoint| path.starts_with(checkpoint)) {
+            continue;
+        }
         let sample_id = hash_sample(&path, limit)
             .with_context(|| format!("could not identify {}", path.display()))?;
         serde_json::to_writer(
@@ -357,7 +387,7 @@ fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
             year: row.year,
             alternate_sources: Vec::new(),
             declared_format: None,
-            clamav_status: ClamavStatus::Unknown,
+            clamav_status: row.clamav_status,
             label: row.label,
             label_source: row.label.and_then(|_| {
                 row.label_source
@@ -442,7 +472,7 @@ SELECT json_object(
     'original_entry_name', e.original_entry_name, 'mismatch_status', e.mismatch_status
 )
 FROM export_entries e LEFT JOIN provenance p ON p.year = e.year AND p.hash = e.sha256
-WHERE e.detected_format IN ({formats})
+WHERE e.detected_format IN ({formats}){years}
 ORDER BY e.year, e.archive_path, e.path";
 
 /// Start a read-only SQLite CLI invocation with a fixed, restricted environment.
@@ -471,13 +501,31 @@ fn sqlite_path(database: &Path) -> Result<PathBuf> {
     Ok(database)
 }
 
-/// Build the SQL filter from the workspace's seven supported corpus formats.
-fn corpus_formats_sql() -> String {
-    FormatId::CORPUS
+/// Build the SQL filter from validated format IDs and integer years.
+fn corpus_formats_sql(args: &ExtractArgs) -> String {
+    let formats = if args.formats.is_empty() {
+        FormatId::CORPUS
+    } else {
+        &args.formats
+    };
+    formats
         .iter()
         .map(|format| format!("'{}'", format.id()))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn corpus_years_sql(args: &ExtractArgs, column: &str) -> String {
+    if args.years.is_empty() {
+        return String::new();
+    }
+    let years = args
+        .years
+        .iter()
+        .map(u16::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(" AND {column} IN ({years})")
 }
 
 /// Freeze a read-only query's JSONL results and sync the snapshot.
@@ -494,11 +542,13 @@ fn sqlite_snapshot(database: &Path, destination: &Path, query: &str) -> Result<(
 }
 
 /// Freeze the legacy BFsort export tables.
-fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
+fn snapshot_sqlite(database: &Path, destination: &Path, args: &ExtractArgs) -> Result<()> {
     sqlite_snapshot(
         &sqlite_path(database)?,
         destination,
-        &EXPORT_QUERY.replace("{formats}", &corpus_formats_sql()),
+        &EXPORT_QUERY
+            .replace("{formats}", &corpus_formats_sql(args))
+            .replace("{years}", &corpus_years_sql(args, "e.year")),
     )
 }
 

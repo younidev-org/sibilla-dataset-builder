@@ -5,6 +5,7 @@
 use super::{
     archive,
     catalog::{self, Request},
+    checkpoint::Checkpoint,
 };
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -87,10 +88,13 @@ pub(super) fn visit_observations(
     workers: usize,
     limits: Limits,
     password_file: Option<&Path>,
+    mut checkpoint: Option<&mut Checkpoint>,
     mut visit: impl FnMut(&str, &Request, Observation, u64) -> Result<Row>,
     ledger: &Path,
 ) -> Result<()> {
-    let workers = workers.min(requests.len());
+    let reused = checkpoint.as_deref().map_or(0, Checkpoint::reused);
+    let remaining = &requests[reused..];
+    let workers = workers.min(remaining.len());
     let executable = std::env::current_exe()?;
     std::thread::scope(|scope| {
         let mut receivers = Vec::with_capacity(workers);
@@ -100,7 +104,7 @@ pub(super) fn visit_observations(
             let executable = &executable;
             scope.spawn(move || {
                 let mut worker = None;
-                for (id, request) in requests.iter().skip(index).step_by(workers) {
+                for (id, request) in remaining.iter().skip(index).step_by(workers) {
                     if crate::interrupt::requested() {
                         break;
                     }
@@ -120,10 +124,23 @@ pub(super) fn visit_observations(
             ledger,
             ledger_schema(),
             requests.iter().enumerate().map(|(index, (id, request))| {
-                let result = receivers[index % workers].recv();
                 crate::interrupt::check()?;
-                let (observation, duration) = result.context("worker results missing")?;
-                visit(id, request, observation?, duration)
+                let (observation, duration) = if index < reused {
+                    checkpoint
+                        .as_deref_mut()
+                        .context("missing checkpoint")?
+                        .read(index, id)?
+                } else {
+                    let result = receivers[(index - reused) % workers].recv();
+                    crate::interrupt::check()?;
+                    let (observation, duration) = result.context("worker results missing")?;
+                    let observation = observation?;
+                    if let Some(checkpoint) = checkpoint.as_deref_mut() {
+                        checkpoint.write(index, id, &observation, duration)?;
+                    }
+                    (observation, duration)
+                };
+                visit(id, request, observation, duration)
             }),
         )
     })

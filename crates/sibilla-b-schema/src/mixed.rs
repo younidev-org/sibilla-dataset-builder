@@ -115,6 +115,7 @@ impl FormatId {
     pub const CORPUS: &[Self] = &[
         Self::Elf,
         Self::Xls,
+        Self::Xlsx,
         Self::Docx,
         Self::Shell,
         Self::Ppt,

@@ -3,6 +3,7 @@
 
 mod archive;
 mod catalog;
+mod checkpoint;
 mod package;
 mod worker;
 
@@ -17,7 +18,7 @@ use sibilla_b_schema::{
     Limits, StreamMode,
     mixed::{COMMON_SCHEMA, CONTRACT, FormatId, REGISTRY},
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 pub(crate) use worker::worker;
 
 const MIB: u64 = 1024 * 1024;
@@ -36,18 +37,30 @@ pub struct ExtractArgs {
     /// Frozen output of BFsort query --json with occurrence rows
     #[arg(long, requires = "root")]
     bfsort_query: Option<PathBuf>,
-    /// Combined BFsort SQLite catalog for the seven corpus formats
-    #[arg(long, requires = "root")]
+    /// Combined BFsort SQLite catalog for supported corpus formats
+    #[arg(long, requires = "root", group = "archive_source")]
     bfsort_sqlite: Option<PathBuf>,
     /// Sibilla inventory SQLite catalog (schema v6, sibilla_b_manifest)
-    #[arg(long, requires = "root")]
+    #[arg(long, requires = "root", group = "archive_source")]
     catalog_sqlite: Option<PathBuf>,
     /// Optional file containing the authorized password for ZIP exports
     #[arg(long)]
     password_file: Option<PathBuf>,
     /// Extra JSONL requests for loose files, such as benign samples
-    #[arg(long, requires = "bfsort_sqlite")]
+    #[arg(long, requires = "archive_source")]
     additional_requests: Option<PathBuf>,
+    /// Root for loose supplemental files (defaults to --root)
+    #[arg(long, requires = "additional_requests")]
+    additional_root: Option<PathBuf>,
+    /// Select catalog formats (repeat or supply comma-separated IDs)
+    #[arg(long = "format", value_delimiter = ',', value_parser = corpus_format, requires = "archive_source")]
+    formats: Vec<FormatId>,
+    /// Select catalog years (repeat or supply comma-separated years)
+    #[arg(long = "year", value_delimiter = ',', value_parser = clap::value_parser!(u16).range(1900..=9999), requires = "archive_source")]
+    years: Vec<u16>,
+    /// Save checkpoints and reuse them when this command is repeated
+    #[arg(long)]
+    resume: bool,
     /// Per-SHA-256 ClamAV verdicts in JSONL
     #[arg(long, conflicts_with = "catalog_sqlite")]
     clamav_results: Option<PathBuf>,
@@ -65,6 +78,12 @@ pub struct ExtractArgs {
     workers: u16,
     #[command(flatten)]
     policy: Policy,
+}
+
+fn corpus_format(value: &str) -> std::result::Result<FormatId, String> {
+    FormatId::from_id(value)
+        .filter(|format| FormatId::CORPUS.contains(format))
+        .ok_or_else(|| format!("unsupported corpus format: {value}"))
 }
 
 #[derive(Args)]
@@ -205,19 +224,45 @@ pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
         .password_file
         .map(|path| path.canonicalize())
         .transpose()?;
-    let (requested, usable) = package::write(
+    let mut checkpoint = args
+        .resume
+        .then(|| {
+            checkpoint::Checkpoint::open(&args.output, &catalog, limits, password_file.as_deref())
+        })
+        .transpose()?;
+    let result = package::write(
         root,
         catalog,
         args.workers as usize,
         limits,
         password_file.as_deref(),
+        checkpoint.as_mut(),
         ui,
-    )?;
-    crate::interrupt::check()?;
+    );
+    check_interruption(args.resume)?;
+    let (requested, usable) = result?;
     publish::directory(staging, &args.output)?;
+    if let Some(checkpoint) = checkpoint {
+        checkpoint.complete()?;
+    }
     ui.success(&format!(
         "Published {requested} outcomes and {usable} usable feature rows to {}",
         args.output.display()
     ));
     Ok(())
+}
+
+fn check_interruption(resume: bool) -> Result<()> {
+    if resume {
+        crate::interrupt::check_checkpointed()
+    } else {
+        crate::interrupt::check()
+    }
+}
+
+fn output_parent(output: &Path) -> &Path {
+    output
+        .parent()
+        .filter(|path| !path.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
 }

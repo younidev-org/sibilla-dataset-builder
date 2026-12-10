@@ -96,7 +96,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
     succeeds(&extract);
     assert!(!cli(&extract).status.success());
     let ledger = outcomes(&base);
-    assert_eq!(ledger.len(), 7);
+    assert_eq!(ledger.len(), 8);
     assert!(
         ledger
             .windows(2)
@@ -271,7 +271,7 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
         (2023, b"%PDF-1.3\n".as_slice(), "pdf"),
         (2024, b"%PDF-1.4\n".as_slice(), "pdf"),
         (2025, b"%PDF-1.5\n".as_slice(), "pdf"),
-        (2025, b"excluded".as_slice(), "xlsx"),
+        (2025, b"missing spreadsheet".as_slice(), "xlsx"),
         (2025, b"missing".as_slice(), "doc"),
     ];
     for (year, bytes, format) in items {
@@ -346,7 +346,7 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
         base.to_str().unwrap(),
     ]);
     let rows = outcomes(&base);
-    assert_eq!(rows.len(), 5);
+    assert_eq!(rows.len(), 6);
     let find = |bytes: &[u8]| {
         let id = hash(bytes);
         rows.iter().find(|row| row["sample_id"] == id).unwrap()
@@ -359,7 +359,8 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
     assert_eq!(find(items[4].1)["failure_reason"], "archive_open_failed");
     assert_eq!(find(items[4].1)["clamav_status"], "error");
     assert_eq!(find(benign)["is_malware"], false);
-    assert!(rows.iter().all(|row| row["sample_id"] != hash(items[3].1)));
+    assert_eq!(find(items[3].1)["catalog_format_candidates"], "xlsx");
+    assert_eq!(find(items[3].1)["failure_reason"], "archive_open_failed");
 
     let dataset = root.join("splits");
     succeeds(&[
@@ -388,7 +389,7 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
     );
 }
 
-/// Carry all seven corpus views from loose, extensionless files through frozen splits.
+/// Carry all corpus views from loose, extensionless files through frozen splits.
 #[test]
 fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
     use std::{
@@ -398,12 +399,16 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
-    let mut docx = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    for name in ["[Content_Types].xml", "word/document.xml"] {
-        docx.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        docx.write_all(b"<fixture/>").unwrap();
-    }
+    let office_fixture = |main_part| {
+        let mut package = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for name in ["[Content_Types].xml", main_part] {
+            package
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            package.write_all(b"<fixture/>").unwrap();
+        }
+        package.finish().unwrap().into_inner()
+    };
     let mut fixtures = vec![
         (FormatId::Pdf, b"%PDF-1.7\n".to_vec()),
         (FormatId::Elf, fs::read("/bin/true").unwrap()),
@@ -411,7 +416,8 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
             FormatId::Shell,
             b"#!/usr/bin/env -S bash -eu\necho fixture\n".to_vec(),
         ),
-        (FormatId::Docx, docx.finish().unwrap().into_inner()),
+        (FormatId::Docx, office_fixture("word/document.xml")),
+        (FormatId::Xlsx, office_fixture("xl/workbook.xml")),
     ];
     for (format, stream) in [
         (FormatId::Doc, "WordDocument"),
@@ -466,8 +472,8 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
     let output = succeeds(&["inspect", base.to_str().unwrap(), "--json", "--columns"]);
     let inspection: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(inspection["catalog_kind"], "files");
-    assert_eq!(inspection["report"]["usable_rows"], 7);
-    assert_eq!(inspection["report"]["catalog_occurrences"], 8);
+    assert_eq!(inspection["report"]["usable_rows"], 8);
+    assert_eq!(inspection["report"]["catalog_occurrences"], 9);
     assert!(inspection["views"]["shell"]["columns"].is_array());
 
     let assignment_path = root.join("assignments.jsonl");
@@ -487,7 +493,7 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
         serde_json::from_slice(&fs::read(dataset.join("dataset_metadata.json")).unwrap()).unwrap();
     assert_eq!(
         metadata["split_counts"],
-        json!({"train": 3, "validation": 2, "test": 2})
+        json!({"train": 3, "validation": 3, "test": 2})
     );
 }
 
@@ -524,7 +530,7 @@ fn one_page_pdf() -> Vec<u8> {
 /// Check that inventory metadata drives extraction, while archive bytes verify identity.
 #[test]
 fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
-    use std::io::Write;
+    use std::io::{Cursor, Write};
 
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -544,9 +550,18 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     let missing_archive = hash(b"missing archive");
     let wrong_hash = hash(b"wrong");
     let wrong_size = hash(b"longer");
+    let mut compound = cfb::CompoundFile::create(Cursor::new(Vec::new())).unwrap();
+    compound
+        .create_stream("PROJECT")
+        .unwrap()
+        .write_all(b"fixture")
+        .unwrap();
+    let compound = compound.into_inner().into_inner();
+    let compound_id = hash(&compound);
     let mut zip = zip::ZipWriter::new(fs::File::create(archive_root.join(archive)).unwrap());
     for (name, bytes) in [
         ("pdf/benign.sample", pdf.as_slice()),
+        ("ppt/unconfirmed.sample", compound.as_slice()),
         ("shell/missed.sample", missed.as_slice()),
         ("shell/missed-copy.sample", missed.as_slice()),
         ("shell/unknown.sample", unknown.as_slice()),
@@ -655,6 +670,16 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
             "shell/hash-check.sample",
         ),
         (
+            &compound_id,
+            2022,
+            compound.len(),
+            "ppt",
+            "1",
+            "0",
+            archive,
+            "ppt/unconfirmed.sample",
+        ),
+        (
             &wrong_size,
             2022,
             6,
@@ -696,12 +721,19 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     assert_eq!(fs::read(&database).unwrap(), original_database);
 
     let ledger = outcomes(&base);
-    assert_eq!(ledger.len(), 7);
+    assert_eq!(ledger.len(), 8);
     let row = |id: &str| ledger.iter().find(|row| row["sample_id"] == id).unwrap();
     assert_eq!(row(&pdf_id)["view_id"], "pdf");
     assert_eq!(row(&pdf_id)["extraction_status"], "success");
     assert_eq!(row(&pdf_id)["is_malware"], false);
     assert!(row(&pdf_id)["is_detected"].is_null());
+    assert_eq!(row(&compound_id)["format_id"], "cfb");
+    assert_eq!(row(&compound_id)["view_id"], "cfb");
+    assert_eq!(row(&compound_id)["catalog_format_candidates"], "ppt");
+    assert_eq!(
+        row(&compound_id)["failure_reason"],
+        "container_subtype_unconfirmed"
+    );
     assert_eq!(row(&missed_id)["view_id"], "shell");
     assert_eq!(row(&missed_id)["local_format_candidates"], "pdf");
     assert_eq!(row(&missed_id)["is_malware"], true);
@@ -724,13 +756,70 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     );
 
     let snapshot = fs::read_to_string(base.join("catalog.jsonl")).unwrap();
-    assert_eq!(snapshot.lines().count(), 9);
+    assert_eq!(snapshot.lines().count(), 10);
     let inspection = succeeds(&["inspect", base.to_str().unwrap(), "--json"]);
     let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
     assert_eq!(inspection["catalog_kind"], "catalog_sqlite");
     assert_eq!(inspection["views"]["pdf"]["rows"], 1);
     assert_eq!(inspection["views"]["shell"]["rows"], 2);
-    assert_eq!(inspection["report"]["usable_rows"], 3);
+    assert_eq!(inspection["report"]["usable_rows"], 4);
+    assert_eq!(inspection["views"]["cfb"]["rows"], 1);
+    let cohorts = inspection["report"]["by_cohort"].as_array().unwrap();
+    assert!(cohorts.iter().any(|entry| entry["catalog_format"] == "ppt"
+        && entry["year"] == 2022
+        && entry["clamav_status"] == "no_detection"
+        && entry["failure_reasons"]["container_subtype_unconfirmed"] == 1));
+
+    let benign_root = root.join("loose");
+    fs::create_dir(&benign_root).unwrap();
+    let benign = b"%PDF-1.6\n";
+    fs::write(benign_root.join("benign.pdf"), benign).unwrap();
+    let additional = root.join("additional.jsonl");
+    jsonl(
+        &additional,
+        &[json!({
+            "sample_id": hash(benign), "path": "benign.pdf", "format_id": "pdf",
+            "label": 0, "clamav_status": "no_detection"
+        })],
+    );
+
+    let filtered = root.join("filtered");
+    succeeds(&[
+        "extract",
+        "corpus",
+        "--catalog-sqlite",
+        database.to_str().unwrap(),
+        "--archive-root",
+        archive_root.to_str().unwrap(),
+        "--format",
+        "pdf,shell",
+        "--year",
+        "2021",
+        "--additional-requests",
+        additional.to_str().unwrap(),
+        "--additional-root",
+        benign_root.to_str().unwrap(),
+        "-o",
+        filtered.to_str().unwrap(),
+    ]);
+    let selected = outcomes(&filtered);
+    assert_eq!(selected.len(), 2);
+    let benign_id = hash(benign);
+    let benign_row = selected
+        .iter()
+        .find(|row| row["sample_id"] == benign_id)
+        .unwrap();
+    assert_eq!(benign_row["view_id"], "pdf");
+    assert_eq!(benign_row["is_malware"], false);
+    assert_eq!(benign_row["is_detected"], false);
+    assert!(benign_row["year"].is_null());
+    let selected_missed = selected
+        .iter()
+        .find(|row| row["sample_id"] == missed_id)
+        .unwrap();
+    assert_eq!(selected_missed["year"], 2021);
+    assert_eq!(selected_missed["failure_reason"], "archive_open_failed");
+    assert_eq!(selected_missed["catalog_occurrence_count"], 1);
     let metadata: BaseMetadata =
         serde_json::from_slice(&fs::read(base.join("base_metadata.json")).unwrap()).unwrap();
     let descriptors = registry::registry().unwrap();

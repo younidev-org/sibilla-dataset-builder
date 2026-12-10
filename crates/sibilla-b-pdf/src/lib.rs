@@ -155,7 +155,16 @@ impl FormatExtractor for PdfExtractor {
                     if analysis.structure_status != "complete"
                         || analysis.payload_status == "partial"
                     {
-                        reasons.insert("malware_analysis_incomplete");
+                        if analysis.failure_reasons.is_empty() {
+                            reasons.insert("malware_analysis_incomplete".into());
+                        } else {
+                            reasons.extend(
+                                analysis
+                                    .failure_reasons
+                                    .split('|')
+                                    .map(|reason| format!("pdf_analysis_{reason}")),
+                            );
+                        }
                     }
                     features.catalog_action_reference_count = analysis
                         .action_count
@@ -165,12 +174,11 @@ impl FormatExtractor for PdfExtractor {
                 if selection.enabled("pdf.image_metadata") {
                     features.images = Some(images::analyze(&doc, limits));
                 }
-                reasons.extend(measurements_selected(
-                    &doc,
-                    &mut features,
-                    limits,
-                    selection,
-                ));
+                reasons.extend(
+                    measurements_selected(&doc, &mut features, limits, selection)
+                        .into_iter()
+                        .map(str::to_owned),
+                );
                 features.encrypted = Some(doc.is_encrypted() || doc.was_encrypted());
                 features.page_count = Some(doc.get_pages().len());
                 features.object_count = Some(doc.objects.len());
@@ -192,7 +200,7 @@ impl FormatExtractor for PdfExtractor {
                 {
                     features.parsed_names = Some(counts);
                 } else if selection.enabled("pdf.structure") || selection.enabled("pdf.actions") {
-                    reasons.insert("feature_depth_limit");
+                    reasons.insert("feature_depth_limit".into());
                 }
                 if reasons.is_empty() {
                     (Status::Success, None)
@@ -203,7 +211,24 @@ impl FormatExtractor for PdfExtractor {
                     )
                 }
             }
-            Err(_) => (Status::Partial, Some("pdf_parse_failed".into())),
+            Err(error) => {
+                let reason = match error {
+                    lopdf::Error::Xref(_) | lopdf::Error::Parse(lopdf::ParseError::InvalidXref) => {
+                        "pdf_parse_invalid_xref"
+                    }
+                    lopdf::Error::Parse(lopdf::ParseError::InvalidTrailer) => {
+                        "pdf_parse_invalid_trailer"
+                    }
+                    lopdf::Error::Parse(lopdf::ParseError::EndOfInput) => {
+                        "pdf_parse_unexpected_eof"
+                    }
+                    lopdf::Error::Decompress(lopdf::DecompressError::MemoryLimitExceeded {
+                        ..
+                    }) => "pdf_parse_decode_budget_exceeded",
+                    _ => "pdf_parse_failed",
+                };
+                (Status::Partial, Some(reason.into()))
+            }
         };
         Extraction {
             common_features: common,

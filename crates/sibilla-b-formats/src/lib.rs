@@ -92,7 +92,17 @@ fn observe_with_route(
     local.sort_unstable();
     local.dedup();
 
-    let format = declared.unwrap_or_else(|| resolve_format(&local, catalog));
+    let requested = declared.unwrap_or_else(|| resolve_format(&local, catalog));
+    let envelope = match (
+        requested.adapter(),
+        container.as_ref().map(|(adapter, _)| *adapter),
+    ) {
+        (Some(Adapter::Compound), Some(Adapter::Compound)) => Some(FormatId::Cfb),
+        (Some(Adapter::Zip), Some(Adapter::Zip)) => Some(FormatId::Zip),
+        _ => None,
+    };
+    let unconfirmed = envelope.filter(|_| !local.contains(&requested));
+    let format = unconfirmed.unwrap_or(requested);
     if catalog.iter().any(|f| *f != FormatId::NotEvaluated) {
         evidence.push("catalog_detection".into());
     }
@@ -106,7 +116,9 @@ fn observe_with_route(
         let output = sibilla_b_pdf::PdfExtractor.extract(bytes, limits);
         let stage = match output.error_code.as_deref() {
             Some("invalid_magic") => Some("format"),
-            Some("pdf_parse_failed" | "pdf_password_required") => Some("parse"),
+            Some(code) if code.starts_with("pdf_parse_") || code == "pdf_password_required" => {
+                Some("parse")
+            }
             Some(_) => Some("features"),
             None => None,
         };
@@ -129,7 +141,7 @@ fn observe_with_route(
         Some(Adapter::Binary) => binary::extract(format, bytes),
         Some(adapter @ (Adapter::Zip | Adapter::Compound)) => match container {
             Some((detected, mut result)) if detected == adapter => {
-                if !resolution.local_candidates.contains(&format) && result.reason.is_none() {
+                if unconfirmed.is_some() && result.reason.is_none() {
                     result.reason = Some("container_subtype_unconfirmed");
                 }
                 result

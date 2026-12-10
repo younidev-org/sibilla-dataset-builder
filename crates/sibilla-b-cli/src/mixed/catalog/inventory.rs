@@ -3,8 +3,8 @@
 
 //! Read the schema-v6 inventory view and freeze its archive-member provenance.
 use super::{
-    Input, Member, Request, corpus_formats_sql, sqlite_path, sqlite_readonly, sqlite_snapshot,
-    valid_year, valid_zip_location,
+    ExtractArgs, Input, Member, Request, corpus_formats_sql, corpus_years_sql, sqlite_path,
+    sqlite_readonly, sqlite_snapshot, valid_year, valid_zip_location,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
@@ -64,6 +64,7 @@ pub(super) fn freeze(
     database: &Path,
     snapshot: &Path,
     root: &Path,
+    args: &ExtractArgs,
 ) -> Result<BTreeMap<String, Request>> {
     let database = sqlite_path(database)?;
     let version = sqlite_readonly(&database)
@@ -86,12 +87,13 @@ pub(super) fn freeze(
         .map(|column| format!("'{column}', {column}"))
         .collect::<Vec<_>>()
         .join(", ");
-    let formats = corpus_formats_sql();
+    let formats = corpus_formats_sql(args);
+    let years = corpus_years_sql(args, "year");
     let query = format!(
         "PRAGMA trusted_schema=OFF;
          SELECT json_object({fields})
          FROM sibilla_b_manifest
-         WHERE detected_format IN ({formats})
+         WHERE detected_format IN ({formats}){years}
          ORDER BY year IS NULL, year, export_archive_relative_path, export_member_path, sha256,
                   source_collection, source_archive_date, source_archive_name, source_entry_name"
     );
