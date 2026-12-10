@@ -24,7 +24,7 @@ const MIB: u64 = 1024 * 1024;
 
 #[derive(Args)]
 #[command(group(ArgGroup::new("source").required(true).args([
-    "files", "requests", "bfsort_query", "bfsort_sqlite"
+    "files", "requests", "bfsort_query", "bfsort_sqlite", "catalog_sqlite"
 ])))]
 pub struct ExtractArgs {
     /// Read one regular file or recursively scan a directory
@@ -39,20 +39,23 @@ pub struct ExtractArgs {
     /// Combined BFsort SQLite catalog for the seven corpus formats
     #[arg(long, requires = "root")]
     bfsort_sqlite: Option<PathBuf>,
-    /// Optional file containing the authorized password for the BFsort ZIP exports
-    #[arg(long, requires = "bfsort_sqlite")]
+    /// Sibilla inventory SQLite catalog (schema v6, sibilla_b_manifest)
+    #[arg(long, requires = "root")]
+    catalog_sqlite: Option<PathBuf>,
+    /// Optional file containing the authorized password for ZIP exports
+    #[arg(long)]
     password_file: Option<PathBuf>,
     /// Extra JSONL requests for loose files, such as benign samples
     #[arg(long, requires = "bfsort_sqlite")]
     additional_requests: Option<PathBuf>,
     /// Per-SHA-256 ClamAV verdicts in JSONL
-    #[arg(long)]
+    #[arg(long, conflicts_with = "catalog_sqlite")]
     clamav_results: Option<PathBuf>,
     /// Root containing loose files, BFsort objects, or YEAR-malware-export directories
-    #[arg(long, conflicts_with = "files")]
+    #[arg(long, visible_alias = "archive-root", conflicts_with = "files")]
     root: Option<PathBuf>,
     /// Caller-supplied class for loose files or the BFsort catalog
-    #[arg(long = "type", value_enum, conflicts_with = "requests")]
+    #[arg(long = "type", value_enum, conflicts_with_all = ["requests", "catalog_sqlite"])]
     label: Option<crate::Label>,
     /// New output directory
     #[arg(short, long)]
@@ -188,6 +191,12 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
 /// Resolve runtime settings, extract into staging, and publish the completed base.
 pub fn run(args: ExtractArgs, ui: &crate::ui::Ui) -> Result<()> {
     let limits = args.policy.limits()?;
+    ensure!(
+        args.password_file.is_none()
+            || args.bfsort_sqlite.is_some()
+            || args.catalog_sqlite.is_some(),
+        "--password-file requires --catalog-sqlite or --bfsort-sqlite"
+    );
     crate::interrupt::install()?;
     let staging = publish::new_directory(&args.output)?;
     let root = staging.path();

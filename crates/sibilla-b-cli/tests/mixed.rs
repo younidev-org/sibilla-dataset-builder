@@ -490,3 +490,257 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
         json!({"train": 3, "validation": 2, "test": 2})
     );
 }
+
+/// Build a benign one-page PDF with correct object offsets for archive fixtures.
+fn one_page_pdf() -> Vec<u8> {
+    use std::io::Write;
+
+    let mut pdf = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (index, object) in [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 72] >>",
+    ]
+    .iter()
+    .enumerate()
+    {
+        offsets.push(pdf.len());
+        writeln!(pdf, "{} 0 obj\n{object}\nendobj", index + 1).unwrap();
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(b"xref\n0 4\n0000000000 65535 f \n");
+    for offset in offsets {
+        writeln!(pdf, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(
+        pdf,
+        "trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF"
+    )
+    .unwrap();
+    pdf
+}
+
+/// Check that inventory metadata drives extraction, while archive bytes verify identity.
+#[test]
+fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
+    use std::io::Write;
+
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let database = root.join("sibilla-inventory-2020-2025.sqlite");
+    let archive_root = root.join("exports");
+    let archive = "2022-malware-export/mixed.zip";
+    fs::create_dir_all(archive_root.join("2022-malware-export")).unwrap();
+
+    let pdf = one_page_pdf();
+    // The local detector finds a PDF header. The inventory declares this text as shell.
+    let missed = b"# %PDF-1.7\nprintf 'fixture'\n";
+    let unknown = b"#!/bin/sh\necho unknown\n";
+    let pdf_id = hash(&pdf);
+    let missed_id = hash(missed);
+    let unknown_id = hash(unknown);
+    let missing_member = hash(b"missing member");
+    let missing_archive = hash(b"missing archive");
+    let wrong_hash = hash(b"wrong");
+    let wrong_size = hash(b"longer");
+    let mut zip = zip::ZipWriter::new(fs::File::create(archive_root.join(archive)).unwrap());
+    for (name, bytes) in [
+        ("pdf/benign.sample", pdf.as_slice()),
+        ("shell/missed.sample", missed.as_slice()),
+        ("shell/missed-copy.sample", missed.as_slice()),
+        ("shell/unknown.sample", unknown.as_slice()),
+        ("shell/hash-check.sample", b"other".as_slice()),
+        ("shell/size-check.sample", b"tiny".as_slice()),
+    ] {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap();
+
+    let mut sql = String::from(
+        "PRAGMA user_version=6;
+         CREATE TABLE members(sha256, year, size_bytes, detected_format, is_malware, clamav_detected,
+             export_archive_relative_path, export_member_path);
+         CREATE VIEW sibilla_b_manifest AS
+         SELECT *, 'fixture' AS source_collection, '2022-01-01' AS source_archive_date,
+             'source.zip' AS source_archive_name, NULL AS source_archive_url,
+             export_member_path AS source_entry_name, 'mixed.zip' AS export_archive_name,
+             'fixture' AS bfsort_file_family, NULL AS mime_type, NULL AS original_extension,
+             NULL AS mismatch_status, NULL AS mismatch_reason, NULL AS detection_confidence,
+             NULL AS detector_version, NULL AS detector_evidence,
+             0 AS payload_available_locally, NULL AS clamav_signature
+         FROM members;",
+    );
+    for (id, year, size, format, label, scan, path, member) in [
+        (
+            &pdf_id,
+            2022,
+            pdf.len(),
+            "pdf",
+            "0",
+            "NULL",
+            archive,
+            "pdf/benign.sample",
+        ),
+        (
+            &missed_id,
+            2021,
+            missed.len(),
+            "shell",
+            "1",
+            "0",
+            "missing.zip",
+            "shell/primary.sample",
+        ),
+        (
+            &missed_id,
+            2022,
+            missed.len(),
+            "shell",
+            "1",
+            "0",
+            archive,
+            "shell/missed.sample",
+        ),
+        (
+            &missed_id,
+            2022,
+            missed.len(),
+            "shell",
+            "1",
+            "0",
+            archive,
+            "shell/missed-copy.sample",
+        ),
+        (
+            &unknown_id,
+            2022,
+            unknown.len(),
+            "shell",
+            "NULL",
+            "NULL",
+            archive,
+            "shell/unknown.sample",
+        ),
+        (
+            &missing_member,
+            2022,
+            14,
+            "pdf",
+            "1",
+            "1",
+            archive,
+            "pdf/missing.sample",
+        ),
+        (
+            &missing_archive,
+            2022,
+            15,
+            "shell",
+            "1",
+            "NULL",
+            "absent.zip",
+            "shell/missing.sample",
+        ),
+        (
+            &wrong_hash,
+            2022,
+            5,
+            "shell",
+            "1",
+            "NULL",
+            archive,
+            "shell/hash-check.sample",
+        ),
+        (
+            &wrong_size,
+            2022,
+            6,
+            "shell",
+            "1",
+            "NULL",
+            archive,
+            "shell/size-check.sample",
+        ),
+    ] {
+        sql.push_str(&format!(
+            "INSERT INTO members VALUES('{id}',{year},{size},'{format}',{label},{scan},'{path}','{member}');"
+        ));
+    }
+    let created = match Command::new("sqlite3").arg(&database).arg(sql).output() {
+        Ok(output) => output,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            eprintln!("inventory integration requires the optional sqlite3 CLI");
+            return;
+        }
+        Err(error) => panic!("cannot start sqlite3: {error}"),
+    };
+    assert!(created.status.success(), "{:?}", created.stderr);
+    let original_database = fs::read(&database).unwrap();
+
+    let base = root.join("base");
+    succeeds(&[
+        "extract",
+        "corpus",
+        "--catalog-sqlite",
+        database.to_str().unwrap(),
+        "--archive-root",
+        archive_root.to_str().unwrap(),
+        "-o",
+        base.to_str().unwrap(),
+        "-j",
+        "2",
+    ]);
+    assert_eq!(fs::read(&database).unwrap(), original_database);
+
+    let ledger = outcomes(&base);
+    assert_eq!(ledger.len(), 7);
+    let row = |id: &str| ledger.iter().find(|row| row["sample_id"] == id).unwrap();
+    assert_eq!(row(&pdf_id)["view_id"], "pdf");
+    assert_eq!(row(&pdf_id)["extraction_status"], "success");
+    assert_eq!(row(&pdf_id)["is_malware"], false);
+    assert!(row(&pdf_id)["is_detected"].is_null());
+    assert_eq!(row(&missed_id)["view_id"], "shell");
+    assert_eq!(row(&missed_id)["local_format_candidates"], "pdf");
+    assert_eq!(row(&missed_id)["is_malware"], true);
+    assert_eq!(row(&missed_id)["is_detected"], false);
+    assert_eq!(row(&missed_id)["clamav_status"], "no_detection");
+    assert_eq!(row(&missed_id)["catalog_occurrence_count"], 3);
+    assert_eq!(row(&missed_id)["year"], 2021);
+    assert!(row(&unknown_id)["is_malware"].is_null());
+    assert!(row(&unknown_id)["is_detected"].is_null());
+    assert_eq!(row(&missing_member)["failure_reason"], "zip_member_missing");
+    assert_eq!(row(&missing_member)["is_detected"], true);
+    assert_eq!(
+        row(&missing_archive)["failure_reason"],
+        "archive_open_failed"
+    );
+    assert_eq!(row(&wrong_hash)["failure_reason"], "sample_id_mismatch");
+    assert_eq!(
+        row(&wrong_size)["failure_reason"],
+        "zip_member_metadata_mismatch"
+    );
+
+    let snapshot = fs::read_to_string(base.join("catalog.jsonl")).unwrap();
+    assert_eq!(snapshot.lines().count(), 9);
+    let inspection = succeeds(&["inspect", base.to_str().unwrap(), "--json"]);
+    let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
+    assert_eq!(inspection["catalog_kind"], "catalog_sqlite");
+    assert_eq!(inspection["views"]["pdf"]["rows"], 1);
+    assert_eq!(inspection["views"]["shell"]["rows"], 2);
+    assert_eq!(inspection["report"]["usable_rows"], 3);
+    let metadata: BaseMetadata =
+        serde_json::from_slice(&fs::read(base.join("base_metadata.json")).unwrap()).unwrap();
+    let descriptors = registry::registry().unwrap();
+    let shell = View::new(Some(FormatId::Shell), metadata.limits, &descriptors);
+    let rows = parquet_rows(&base.join("features/shell.parquet"), shell.schema()).unwrap();
+    let rows = rows.collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["sample_id"] == missed_id)
+            .count(),
+        1
+    );
+}

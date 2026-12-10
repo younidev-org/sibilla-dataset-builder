@@ -25,6 +25,8 @@ use std::{
 struct Job {
     sample_id: String,
     input: catalog::Input,
+    alternate_sources: Vec<catalog::Input>,
+    declared_format: Option<FormatId>,
     password_file: Option<PathBuf>,
     formats: Vec<FormatId>,
     limits: Limits,
@@ -35,26 +37,48 @@ pub(crate) fn worker() -> Result<()> {
     let mut reader = archive::Reader::default();
     sibilla_b_core::serve_jobs(|job: Job| {
         sibilla_b_core::set_cpu_budget(job.limits.timeout_seconds)?;
-        let bytes = match reader.read(
-            &job.input,
+        let mut failure = None;
+        for input in std::iter::once(&job.input).chain(&job.alternate_sources) {
+            match read_verified(&mut reader, input, &job) {
+                Ok(bytes) => {
+                    let result = match job.declared_format {
+                        Some(format) => {
+                            sibilla_b_formats::observe_declared(&bytes, format, job.limits)
+                        }
+                        None => sibilla_b_formats::observe(&bytes, &job.formats, job.limits),
+                    };
+                    return Ok(result);
+                }
+                Err(reason) => {
+                    failure.get_or_insert(reason);
+                }
+            }
+        }
+        let (stage, reason) = failure.context("worker job has no input outcome")?;
+        Ok(Observation::failed(Status::Rejected, stage, reason))
+    })
+}
+
+/// Verify a loose file or archive member before giving its bytes to a parser.
+fn read_verified(
+    reader: &mut archive::Reader,
+    input: &catalog::Input,
+    job: &Job,
+) -> std::result::Result<Vec<u8>, (&'static str, &'static str)> {
+    let bytes = reader
+        .read(
+            input,
             job.password_file.as_deref(),
             job.limits.max_size_bytes,
-        ) {
-            Ok(bytes) => bytes,
-            Err(reason) => return Ok(Observation::failed(Status::Rejected, "read", reason)),
-        };
-        if bytes.len() as u64 > job.limits.max_size_bytes {
-            return Ok(Observation::failed(Status::Rejected, "read", "size_limit"));
-        }
-        if format!("{:x}", Sha256::digest(&bytes)) != job.sample_id {
-            return Ok(Observation::failed(
-                Status::Rejected,
-                "identity",
-                "sample_id_mismatch",
-            ));
-        }
-        Ok(sibilla_b_formats::observe(&bytes, &job.formats, job.limits))
-    })
+        )
+        .map_err(|reason| ("read", reason))?;
+    if bytes.len() as u64 > job.limits.max_size_bytes {
+        return Err(("read", "size_limit"));
+    }
+    if format!("{:x}", Sha256::digest(&bytes)) != job.sample_id {
+        return Err(("identity", "sample_id_mismatch"));
+    }
+    Ok(bytes)
 }
 
 /// Process requests in parallel and emit ledger rows in request order.
@@ -120,6 +144,8 @@ fn extract_one(
     let job = Job {
         sample_id: id.into(),
         input: request.source.clone(),
+        alternate_sources: request.alternate_sources.clone(),
+        declared_format: request.declared_format,
         password_file: password_file.map(Path::to_path_buf),
         formats: request.formats.iter().copied().collect(),
         limits,

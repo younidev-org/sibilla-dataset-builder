@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 younidev-org.
 
+mod inventory;
+
 use super::ExtractArgs;
 use crate::discovery::hash_sample;
 use anyhow::{Context, Result, ensure};
@@ -32,6 +34,7 @@ enum Source {
     Requests,
     BfsortQuery,
     BfsortSqlite,
+    Inventory,
 }
 
 impl Source {
@@ -42,6 +45,7 @@ impl Source {
             Self::Requests => "requests",
             Self::BfsortQuery => "bfsort_query",
             Self::BfsortSqlite => "bfsort_sqlite",
+            Self::Inventory => "catalog_sqlite",
         }
     }
 }
@@ -63,18 +67,16 @@ pub(super) fn freeze(
         "--root must be a directory"
     );
     let label = args.label.and_then(crate::Label::value);
-    let (source, input) = match (
-        &args.files,
-        &args.requests,
-        &args.bfsort_query,
-        &args.bfsort_sqlite,
-    ) {
-        (Some(input), None, None, None) => (Source::Files, input),
-        (None, Some(input), None, None) => (Source::Requests, input),
-        (None, None, Some(input), None) => (Source::BfsortQuery, input),
-        (None, None, None, Some(input)) => (Source::BfsortSqlite, input),
-        _ => anyhow::bail!("exactly one catalog input is required"),
-    };
+    let (source, input) = [
+        (Source::Files, &args.files),
+        (Source::Requests, &args.requests),
+        (Source::BfsortQuery, &args.bfsort_query),
+        (Source::BfsortSqlite, &args.bfsort_sqlite),
+        (Source::Inventory, &args.catalog_sqlite),
+    ]
+    .into_iter()
+    .find_map(|(source, path)| path.as_ref().map(|path| (source, path)))
+    .context("catalog input is required")?;
     let kind = source.kind();
     let name = catalog_snapshot_name(kind).context("unknown catalog snapshot type")?;
     let snapshot = staging.join(name);
@@ -98,6 +100,7 @@ pub(super) fn freeze(
             snapshot_sqlite(input, &snapshot)?;
             archive_requests(&snapshot, sample_root()?, label)?
         }
+        Source::Inventory => inventory::freeze(input, &snapshot, sample_root()?)?,
     };
     let snapshot_id = publish::sha256(&snapshot)?;
     let mut artifacts = BTreeMap::from([(name.into(), snapshot_id.clone())]);
@@ -125,7 +128,7 @@ pub(super) fn freeze(
         "catalog contains no requested identities"
     );
     let mut requests: Vec<_> = requests.into_iter().collect();
-    if matches!(source, Source::BfsortSqlite) {
+    if matches!(source, Source::BfsortSqlite | Source::Inventory) {
         // Keep members of the same ZIP adjacent so workers reuse its directory.
         requests.sort_by(|(a_id, a), (b_id, b)| {
             (
@@ -183,6 +186,8 @@ fn copy_synced(source: &Path, destination: &Path) -> Result<()> {
 #[derive(Debug)]
 pub(super) struct Request {
     pub source: Input,
+    pub alternate_sources: Vec<Input>,
+    pub declared_format: Option<FormatId>,
     pub year: Option<u16>,
     pub clamav_status: ClamavStatus,
     pub label: Option<u8>,
@@ -191,13 +196,13 @@ pub(super) struct Request {
     pub occurrences: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Input {
     pub path: PathBuf,
     pub member: Option<Member>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Member {
     pub name: String,
     pub size: u64,
@@ -292,6 +297,8 @@ fn loose_files(
         let request = requests.entry(sample_id).or_insert_with(|| Request {
             source: Input { path, member: None },
             year: None,
+            alternate_sources: Vec::new(),
+            declared_format: None,
             clamav_status: ClamavStatus::Unknown,
             label,
             label_source: label.map(|_| "files_cli_label".into()),
@@ -348,6 +355,8 @@ fn requests(path: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
                 member: None,
             },
             year: row.year,
+            alternate_sources: Vec::new(),
+            declared_format: None,
             clamav_status: ClamavStatus::Unknown,
             label: row.label,
             label_source: row.label.and_then(|_| {
@@ -396,6 +405,8 @@ fn bfsort_query(path: &Path, root: &Path, label: Option<u8>) -> Result<BTreeMap<
                     member: None,
                 },
                 year: None,
+                alternate_sources: Vec::new(),
+                declared_format: None,
                 clamav_status: ClamavStatus::Unknown,
                 label,
                 label_source: label.map(|_| "bfsort_query_cli_label".into()),
@@ -434,18 +445,10 @@ FROM export_entries e LEFT JOIN provenance p ON p.year = e.year AND p.hash = e.s
 WHERE e.detected_format IN ({formats})
 ORDER BY e.year, e.archive_path, e.path";
 
-/// Freeze the relevant catalog projection of one read-only SQLite query.
-fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
-    let database = database.canonicalize().context("resolve SQLite catalog")?;
-    ensure!(database.is_file(), "SQLite catalog must be a regular file");
-    let snapshot = File::create_new(destination)?;
-    let formats = FormatId::CORPUS
-        .iter()
-        .map(|format| format!("'{}'", format.id()))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let query = EXPORT_QUERY.replace("{formats}", &formats);
-    let status = std::process::Command::new("sqlite3")
+/// Start a read-only SQLite CLI invocation with a fixed, restricted environment.
+fn sqlite_readonly(database: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("sqlite3");
+    command
         .args([
             "-batch",
             "-bail",
@@ -457,17 +460,57 @@ fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
             "/dev/null",
         ])
         .arg(database)
+        .stdin(std::process::Stdio::null());
+    command
+}
+
+/// Resolve the SQLite input before passing it to the CLI.
+fn sqlite_path(database: &Path) -> Result<PathBuf> {
+    let database = database.canonicalize().context("resolve SQLite catalog")?;
+    ensure!(database.is_file(), "SQLite catalog must be a regular file");
+    Ok(database)
+}
+
+/// Build the SQL filter from the workspace's seven supported corpus formats.
+fn corpus_formats_sql() -> String {
+    FormatId::CORPUS
+        .iter()
+        .map(|format| format!("'{}'", format.id()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Freeze a read-only query's JSONL results and sync the snapshot.
+fn sqlite_snapshot(database: &Path, destination: &Path, query: &str) -> Result<()> {
+    let snapshot = File::create_new(destination)?;
+    let status = sqlite_readonly(database)
         .arg(query)
-        .stdin(std::process::Stdio::null())
         .stdout(snapshot.try_clone()?)
         .status()
-        .context("run sqlite3 to read the BFsort export catalog")?;
-    ensure!(
-        status.success(),
-        "could not query the BFsort export catalog"
-    );
+        .context("run sqlite3 to read the catalog")?;
+    ensure!(status.success(), "could not query the SQLite catalog");
     snapshot.sync_all()?;
     Ok(())
+}
+
+/// Freeze the legacy BFsort export tables.
+fn snapshot_sqlite(database: &Path, destination: &Path) -> Result<()> {
+    sqlite_snapshot(
+        &sqlite_path(database)?,
+        destination,
+        &EXPORT_QUERY.replace("{formats}", &corpus_formats_sql()),
+    )
+}
+
+/// Validate the relative ZIP path and exact member name shared by both SQLite modes.
+fn valid_zip_location(archive: &Path, member: &str) -> bool {
+    relative(archive)
+        && archive
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        && !archive.as_os_str().as_encoded_bytes().contains(&0)
+        && relative(Path::new(member))
+        && !member.contains(['\\', '\0'])
 }
 
 #[derive(Deserialize)]
@@ -496,13 +539,7 @@ fn archive_requests(
             "invalid SHA-256 or export year"
         );
         ensure!(
-            relative(&row.archive)
-                && row
-                    .archive
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
-                && relative(Path::new(&row.member))
-                && !row.member.contains(['\\', '\0']),
+            valid_zip_location(&row.archive, &row.member),
             "invalid ZIP archive or member path in export catalog"
         );
         let request = requests.entry(row.sample_id).or_insert_with(|| Request {
@@ -516,6 +553,8 @@ fn archive_requests(
                 }),
             },
             year: Some(row.year),
+            alternate_sources: Vec::new(),
+            declared_format: None,
             clamav_status: ClamavStatus::Unknown,
             label,
             label_source: label.map(|_| "bfsort_sqlite_cli_label".into()),

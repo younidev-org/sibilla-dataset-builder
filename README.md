@@ -46,18 +46,22 @@ sibilla-b extract corpus --files ./samples --type benign -j 4 -o ./base
 sibilla-b inspect ./base --json
 ```
 
-For sorted BFsort ZIP exports, use the SQLite catalog to locate and verify each member.
+For sorted BFsort ZIP exports, use the Sibilla SQLite inventory to locate and verify each member. Labels and ClamAV verdicts come from the inventory.
 
 ```sh
-sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite \
-  --root ./exports --type malicious -j 4 -o ./malware-base
+sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite \
+  --archive-root ./exports -j 4 -o ./malware-base
 ```
 
 Corpus extraction defaults to structural measurements. Use `--stream-mode decoded` to enable supported decoded measurements under configured limits. See the [corpus guide](docs/MIXED_FORMATS.md) for per-format coverage, ZIP passwords, per-file labels, and ClamAV verdicts.
 
+### Hand off to Sibilla C
+
+Pass the complete `malware-base` directory to Sibilla C for curation and temporal balancing, along with the SQLite catalog if it needs the original occurrence and collection records. The package contains format-specific feature Parquet files, observation masks, `outcomes.parquet`, and the frozen manifest. Join on `sample_id` in Parquet and `sha256` in SQLite.
+
 ### Assemble a dataset
 
-Supply one assignment per selected SHA-256 in `splits.jsonl`, with `sample_id` and `split`. The output contains validated split memberships that join to the base feature views by `sample_id`.
+To publish reviewed split memberships with Sibilla B, supply one assignment per selected SHA-256 in `splits.jsonl`, with `sample_id` and `split`. The output contains validated split memberships that join to the base feature views by `sample_id`.
 
 ```sh
 sibilla-b dataset assemble --base ./base --assignments ./splits.jsonl -o ./dataset

@@ -11,7 +11,7 @@ Run from the extracted archive directory on Linux x86-64 GNU. The corpus workflo
 
 Use the class that applies to your input (`benign`, `malicious`, or `unknown`). Each split assignment needs a `sample_id` and a `split` of `train`, `validation`, or `test`. Use new output paths.
 
-For sorted BFsort ZIPs, use `./sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite --root ./exports --type malicious -o ./archive-base`. This input mode requires the `sqlite3` CLI with `-safe` support.
+For sorted BFsort ZIPs, use `./sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite --archive-root ./exports -o ./archive-base`. This input mode requires the `sqlite3` CLI with `-safe` support.
 
 Use a dedicated VM or container for untrusted samples. Sibilla B extracts static measurements and records unavailable measurements as null.
 

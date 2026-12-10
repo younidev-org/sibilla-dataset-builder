@@ -15,6 +15,21 @@ use sibilla_b_schema::{
 
 /// Resolve a format using content and catalog evidence, then collect static observations.
 pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observation {
+    observe_with_route(bytes, catalog, None, limits)
+}
+
+/// Use the inventory's declared format while retaining independent content evidence.
+pub fn observe_declared(bytes: &[u8], format: FormatId, limits: Limits) -> Observation {
+    observe_with_route(bytes, &[format], Some(format), limits)
+}
+
+/// Collect local format evidence and run the selected static adapter.
+fn observe_with_route(
+    bytes: &[u8],
+    catalog: &[FormatId],
+    declared: Option<FormatId>,
+    limits: Limits,
+) -> Observation {
     let magic = infer::get(bytes);
     let mut local = Vec::new();
     let mut evidence = Vec::new();
@@ -66,18 +81,18 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
         local.retain(|f| !matches!(f.adapter(), Some(Adapter::Zip)));
         local.extend(formats);
         evidence.push("zip_header_or_directory".into());
-        container = Some(result);
+        container = Some((Adapter::Zip, result));
     } else if containers::is_compound(bytes) {
         let (formats, result) = containers::compound(bytes, limits);
         local.retain(|f| !matches!(f.adapter(), Some(Adapter::Compound)));
         local.extend(formats);
         evidence.push("cfb_header_or_directory".into());
-        container = Some(result);
+        container = Some((Adapter::Compound, result));
     }
     local.sort_unstable();
     local.dedup();
 
-    let format = resolve_format(&local, catalog);
+    let format = declared.unwrap_or_else(|| resolve_format(&local, catalog));
     if catalog.iter().any(|f| *f != FormatId::NotEvaluated) {
         evidence.push("catalog_detection".into());
     }
@@ -112,14 +127,14 @@ pub fn observe(bytes: &[u8], catalog: &[FormatId], limits: Limits) -> Observatio
     }
     let result = match format.adapter() {
         Some(Adapter::Binary) => binary::extract(format, bytes),
-        Some(Adapter::Zip | Adapter::Compound) => match container {
-            Some(mut result) => {
+        Some(adapter @ (Adapter::Zip | Adapter::Compound)) => match container {
+            Some((detected, mut result)) if detected == adapter => {
                 if !resolution.local_candidates.contains(&format) && result.reason.is_none() {
                     result.reason = Some("container_subtype_unconfirmed");
                 }
                 result
             }
-            None => Parsed::unavailable("format_signature_missing"),
+            _ => Parsed::unavailable("format_signature_missing"),
         },
         Some(Adapter::Script) => text_image::script(format, bytes),
         Some(Adapter::Image) => text_image::image(format, bytes),

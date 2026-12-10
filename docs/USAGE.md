@@ -5,7 +5,7 @@ Use a corpus package to extract, inspect, and assemble features for ELF, XLS, DO
 | Task | Command |
 | --- | --- |
 | Extract from a file or directory | `sibilla-b extract corpus --files ./samples --type benign -o ./base` |
-| Extract from sorted BFsort ZIPs | `sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite --root ./exports --type malicious -o ./base` |
+| Extract from sorted BFsort ZIPs | `sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite --archive-root ./exports -o ./base` |
 | Inspect coverage, outcomes, and columns | `sibilla-b inspect ./base --json --columns` |
 | View the format registry or one schema | `sibilla-b schema` or `sibilla-b schema --format elf` |
 | Publish split memberships | `sibilla-b dataset assemble --base ./base --assignments ./splits.jsonl -o ./dataset` |
