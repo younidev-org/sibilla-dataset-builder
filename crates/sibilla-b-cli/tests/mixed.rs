@@ -294,6 +294,11 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
             writer.finish().unwrap();
         }
     }
+    // The earliest indexed copy is missing. A later copy should still verify.
+    sql.push_str(&format!(
+        "INSERT INTO export_entries VALUES(2021,'absent.zip','pdf/first.sample','{}',{},'original','pdf','match');",
+        hash(items[0].1), items[0].1.len()
+    ));
     let created = match Command::new("sqlite3").arg(&catalog).arg(sql).output() {
         Ok(output) => output,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -351,6 +356,8 @@ fn sqlite_zip_corpus_keeps_both_scan_outcomes_and_freezes_year_splits() {
         let id = hash(bytes);
         rows.iter().find(|row| row["sample_id"] == id).unwrap()
     };
+    assert_eq!(find(items[0].1)["identity_verified"], true);
+    assert_eq!(find(items[0].1)["year"], 2021);
     assert_eq!(find(items[0].1)["is_detected"], true);
     assert_eq!(find(items[1].1)["is_detected"], false);
     assert_eq!(find(items[1].1)["is_malware"], true);
@@ -832,4 +839,71 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
             .count(),
         1
     );
+}
+
+#[test]
+fn conflicting_scan_evidence_fails_before_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sample = b"#!/bin/sh\n";
+    fs::write(root.join("sample"), sample).unwrap();
+    let manifest = root.join("requests.jsonl");
+    let scans = root.join("scans.jsonl");
+    let base = root.join("base");
+    jsonl(
+        &manifest,
+        &[json!({"sample_id":hash(sample),"path":"sample","clamav_status":"detected"})],
+    );
+    let args = [
+        "extract",
+        "corpus",
+        "--requests",
+        manifest.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--clamav-results",
+        scans.to_str().unwrap(),
+        "-o",
+        base.to_str().unwrap(),
+    ];
+    jsonl(
+        &scans,
+        &[json!({"sample_id":hash(sample),"status":"no_detection"})],
+    );
+    let result = cli(&args);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("conflicting ClamAV"));
+    assert!(!base.exists());
+    jsonl(
+        &scans,
+        &[json!({"sample_id":hash(sample),"status":"unknown"})],
+    );
+    succeeds(&args);
+    assert_eq!(outcomes(&base)[0]["is_detected"], true);
+}
+
+#[test]
+fn orphaned_batches_cannot_acquire_a_new_manifest() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let sample = root.join("sample");
+    fs::write(&sample, b"#!/bin/sh\n").unwrap();
+    let checkpoint = root.join(".base.corpus-checkpoints");
+    fs::create_dir(&checkpoint).unwrap();
+    fs::write(checkpoint.join("00000000000000000000.jsonl"), b"stale").unwrap();
+    let base = root.join("base");
+    let result = cli(&[
+        "extract",
+        "corpus",
+        "--files",
+        sample.to_str().unwrap(),
+        "--type",
+        "benign",
+        "--resume",
+        "-o",
+        base.to_str().unwrap(),
+    ]);
+    assert!(!result.status.success());
+    assert!(!checkpoint.join("manifest.json").exists());
+    assert!(!base.exists());
 }

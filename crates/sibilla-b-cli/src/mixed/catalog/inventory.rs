@@ -146,25 +146,18 @@ fn requests(snapshot: &Path, root: &Path) -> Result<BTreeMap<String, Request>> {
                     occurrences: 1,
                 });
             }
-            Entry::Occupied(mut slot) => {
-                let request = slot.get_mut();
+            Entry::Occupied(slot) => {
+                let request = slot.get();
                 ensure!(
-                    request
-                        .source
-                        .member
-                        .as_ref()
-                        .is_some_and(|member| member.size == row.size_bytes)
-                        && request.declared_format == Some(row.detected_format)
+                    request.declared_format == Some(row.detected_format)
                         && request.label == row.is_malware
                         && request.clamav_status == clamav_status,
                     "inconsistent sample metadata for inventory SHA-256 {}",
                     slot.key()
                 );
-                let request = slot.get_mut();
+                let request = slot.into_mut();
                 request.occurrences += 1;
-                if request.source != source && !request.alternate_sources.contains(&source) {
-                    request.alternate_sources.push(source);
-                }
+                request.add_copy(source)?;
             }
         }
     }

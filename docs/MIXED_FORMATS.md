@@ -33,7 +33,7 @@ sibilla-b extract corpus --bfsort-sqlite ./catalog.sqlite \
   --root ./exports --type malicious -j 4 -o ./base
 ```
 
-The legacy input reads `export_entries` and `occurrences`. It resolves ZIP paths under `<root>/<year>-malware-export/` and uses the caller-supplied label.
+The legacy input reads `export_entries` and `occurrences`. It resolves ZIP paths under `<root>/<year>-malware-export/` and uses the caller-supplied label. When an identity has multiple indexed copies, extraction tries each distinct ZIP member in catalog order until one verifies.
 
 ### Add loose benign samples
 
@@ -56,7 +56,7 @@ For inputs other than the Sibilla SQLite inventory, add `--clamav-results ./clam
 {"sample_id":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","status":"no_detection"}
 ```
 
-All statuses remain eligible for extraction. A malicious file that ClamAV missed has `is_malware=true` and `is_detected=false`. Missing verdicts and scanner errors have `is_detected=null`. BFsort's `detected_format` identifies the file format. Per-file scan verdicts must come from separate evidence. Keep the engine version, signature database, scanner settings, and limits alongside the verdict snapshot for residual evaluation.
+When a request and a scan file supply verdicts for the same sample, a known status takes precedence over `unknown`. Conflicting known statuses stop extraction before publication. All statuses remain eligible for extraction. A malicious file that ClamAV missed has `is_malware=true` and `is_detected=false`. Missing verdicts and scanner errors have `is_detected=null`. BFsort's `detected_format` identifies the file format. Per-file scan verdicts must come from separate evidence. Keep the engine version, signature database, scanner settings, and limits alongside the verdict snapshot for residual evaluation.
 
 ## Extract from BFsort objects or a request manifest
 

@@ -13,7 +13,7 @@ use sibilla_b_schema::{
     valid_sample_id,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs::File,
     io::{BufRead, BufReader, BufWriter, Write},
     path::{Component, Path, PathBuf},
@@ -218,6 +218,21 @@ pub(super) struct Request {
     pub label_source: Option<String>,
     pub formats: BTreeSet<FormatId>,
     pub occurrences: usize,
+}
+
+impl Request {
+    /// Preserve catalog order while avoiding redundant reads of the same ZIP member.
+    fn add_copy(&mut self, source: Input) -> Result<()> {
+        ensure!(
+            self.source.member.as_ref().map(|member| member.size)
+                == source.member.as_ref().map(|member| member.size),
+            "inconsistent size for the same SHA-256"
+        );
+        if self.source != source && !self.alternate_sources.contains(&source) {
+            self.alternate_sources.push(source);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,33 +607,33 @@ fn archive_requests(
             valid_zip_location(&row.archive, &row.member),
             "invalid ZIP archive or member path in export catalog"
         );
-        let request = requests.entry(row.sample_id).or_insert_with(|| Request {
-            source: Input {
-                path: root
-                    .join(format!("{}-malware-export", row.year))
-                    .join(row.archive),
-                member: Some(Member {
-                    name: row.member,
-                    size: row.size,
-                }),
-            },
-            year: Some(row.year),
-            alternate_sources: Vec::new(),
-            declared_format: None,
-            clamav_status: ClamavStatus::Unknown,
-            label,
-            label_source: label.map(|_| "bfsort_sqlite_cli_label".into()),
-            formats: BTreeSet::new(),
-            occurrences: row.occurrences,
-        });
-        ensure!(
-            request
-                .source
-                .member
-                .as_ref()
-                .is_some_and(|m| m.size == row.size),
-            "inconsistent size for the same SHA-256"
-        );
+        let source = Input {
+            path: root
+                .join(format!("{}-malware-export", row.year))
+                .join(row.archive),
+            member: Some(Member {
+                name: row.member,
+                size: row.size,
+            }),
+        };
+        let request = match requests.entry(row.sample_id) {
+            Entry::Vacant(slot) => slot.insert(Request {
+                source,
+                year: Some(row.year),
+                alternate_sources: Vec::new(),
+                declared_format: None,
+                clamav_status: ClamavStatus::Unknown,
+                label,
+                label_source: label.map(|_| "bfsort_sqlite_cli_label".into()),
+                formats: BTreeSet::new(),
+                occurrences: row.occurrences,
+            }),
+            Entry::Occupied(slot) => {
+                let request = slot.into_mut();
+                request.add_copy(source)?;
+                request
+            }
+        };
         request.formats.insert(row.format_id);
     }
     Ok(requests)
@@ -652,7 +667,16 @@ fn attach_clamav(snapshot: &Path, requests: &mut BTreeMap<String, Request>) -> R
             "duplicate ClamAV verdict for a sample"
         );
         if let Some(request) = requests.get_mut(&scan.sample_id) {
-            request.clamav_status = scan.status;
+            if scan.status != ClamavStatus::Unknown {
+                ensure!(
+                    request.clamav_status == ClamavStatus::Unknown
+                        || request.clamav_status == scan.status,
+                    "conflicting ClamAV verdicts for {} on scan line {}",
+                    scan.sample_id,
+                    index + 1
+                );
+                request.clamav_status = scan.status;
+            }
         } else {
             unmatched += 1;
         }

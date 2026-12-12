@@ -11,4 +11,3 @@ serde_json.workspace = true
 anyhow.workspace = true
 sibilla-b-schema = { path = "../sibilla-b-schema" }
 libc = "0.2"
-sibilla-b-common-features = { path = "../sibilla-b-common-features" }

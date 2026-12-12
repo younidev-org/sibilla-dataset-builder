@@ -50,23 +50,28 @@ impl Checkpoint {
         let lock = crate::extract::checkpoint_lock(&root)?;
         ensure!(!output.exists(), "output already exists");
         let manifest = root.join("manifest.json");
+        let total = catalog.requests.len();
+        let batches = committed_batches(&root, total)?;
         let fingerprint = fingerprint(catalog, limits, password_file)?;
-        if manifest.exists() {
+        if manifest.try_exists()? {
+            ensure!(
+                manifest.symlink_metadata()?.is_file(),
+                "invalid checkpoint manifest"
+            );
             let previous: String = serde_json::from_reader(BufReader::new(File::open(&manifest)?))?;
             ensure!(
                 previous == fingerprint,
                 "corpus checkpoint inputs, extraction settings, or executable changed"
             );
         } else {
+            ensure!(
+                batches == 0,
+                "missing manifest for existing corpus checkpoint batches"
+            );
             crate::extract::atomic_record(&manifest, &fingerprint)?;
             File::open(output_parent(output))?.sync_all()?;
         }
-        let total = catalog.requests.len();
-        let reused = (0..total.div_ceil(BATCH_SIZE))
-            .take_while(|batch| batch_path(&root, *batch).is_file())
-            .count()
-            .saturating_mul(BATCH_SIZE)
-            .min(total);
+        let reused = batches.saturating_mul(BATCH_SIZE).min(total);
         Ok(Self {
             root,
             lock,
@@ -96,7 +101,15 @@ impl Checkpoint {
         reader.read_line(&mut line)?;
         let record: Record<String, Observation> =
             serde_json::from_str(&line).context("invalid corpus checkpoint record")?;
-        ensure!(record.id == id, "corpus checkpoint sample ID mismatch");
+        ensure!(
+            record.id == id
+                && record
+                    .observation
+                    .common
+                    .as_ref()
+                    .is_none_or(|common| common.sha256 == id),
+            "corpus checkpoint sample ID mismatch"
+        );
         if batch_last(index, self.total) {
             ensure!(
                 reader.fill_buf()?.is_empty(),
@@ -168,6 +181,36 @@ pub(super) fn directory(output: &Path) -> Result<PathBuf> {
     name.push(filename);
     name.push(".corpus-checkpoints");
     Ok(output_parent(output).canonicalize()?.join(name))
+}
+
+/// A committed run contains a contiguous prefix of regular, numbered batches.
+fn committed_batches(root: &Path, total: usize) -> Result<usize> {
+    let mut count = 0;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".jsonl")) else {
+            continue;
+        };
+        ensure!(
+            stem.len() == 20
+                && stem.bytes().all(|byte| byte.is_ascii_digit())
+                && entry.file_type()?.is_file(),
+            "invalid corpus checkpoint batch {name:?}"
+        );
+        count += 1;
+    }
+    ensure!(
+        count <= total.div_ceil(BATCH_SIZE),
+        "extra corpus checkpoint batches"
+    );
+    for index in 0..count {
+        ensure!(
+            batch_path(root, index).try_exists()?,
+            "missing corpus checkpoint batch {index}"
+        );
+    }
+    Ok(count)
 }
 
 fn batch_last(index: usize, total: usize) -> bool {
