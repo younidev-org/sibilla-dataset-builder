@@ -1,13 +1,13 @@
 # CLI usage
 
-Use a corpus package to extract, inspect, and assemble features for ELF, XLS, DOCX, shell, PPT, PDF, and DOC.
+Use a corpus package to extract, inspect, and assemble features for DOC, DOCX, PDF, PPT, XLS, and XLSX.
 
 | Task | Command |
 | --- | --- |
 | Extract from a file or directory | `sibilla-b extract corpus --files ./samples --type benign -o ./base` |
 | Extract from sorted BFsort ZIPs | `sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite --archive-root ./exports -o ./base` |
 | Inspect coverage, outcomes, and columns | `sibilla-b inspect ./base --json --columns` |
-| View the format registry or one schema | `sibilla-b schema` or `sibilla-b schema --format elf` |
+| View the format registry or one schema | `sibilla-b schema` or `sibilla-b schema --format xlsx` |
 | Publish split memberships | `sibilla-b dataset assemble --base ./base --assignments ./splits.jsonl -o ./dataset` |
 
 See the [corpus guide](MIXED_FORMATS.md) for input layouts, extraction limits, and scanner verdicts. The [dataset protocol](DATASET_PROTOCOL.md#publish-a-frozen-split) covers assignment files and chronological splits.

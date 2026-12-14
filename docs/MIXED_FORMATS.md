@@ -9,7 +9,7 @@ sibilla-b extract corpus --files ./samples --type benign -j 4 -o ./base
 sibilla-b inspect ./base --json --columns
 ```
 
-Files are discovered recursively, symlinks are skipped, and duplicate paths remain in the catalog snapshot. Classification uses content, including recognized shell shebangs. An unreadable or oversized file stops initial hashing. Use a request manifest with expected hashes to capture those cases in the outcome ledger.
+Files are discovered recursively, symlinks are skipped, and duplicate paths remain in the catalog snapshot. Classification uses content, using file signatures and document structure. An unreadable or oversized file stops initial hashing. Use a request manifest with expected hashes to capture those cases in the outcome ledger.
 
 ## Extract from the Sibilla SQLite inventory
 
@@ -18,7 +18,7 @@ sibilla-b extract corpus --catalog-sqlite ./sibilla-inventory-2020-2025.sqlite \
   --archive-root ./exports -j 4 -o ./base
 ```
 
-This input uses `sibilla_b_manifest` in a read-only SQLite inventory with `PRAGMA user_version = 6`. It requires the `sqlite3` CLI with `-safe` support. The default corpus contains ELF, XLS, XLSX, DOCX, shell, PPT, PDF, and DOC. Use `--format pdf` for the PDF baseline and `--year 2022,2023` to select archive years. Both options accept repeated values and also work with the legacy SQLite input.
+This input uses `sibilla_b_manifest` in a read-only SQLite inventory with `PRAGMA user_version = 6`. It requires the `sqlite3` CLI with `-safe` support. The corpus supports DOC, DOCX, PDF, PPT, XLS, and XLSX. SQLite input selects only these formats. Use `--format pdf` for the PDF baseline and `--year 2022,2023` to select archive years. Both options accept repeated values and also work with the legacy SQLite input.
 
 Under the archive root, keep the relative paths listed in the view, such as `2022-malware-export/pdf.zip`. Sibilla B looks up the exact `export_member_path` inside the ZIP and uses `detected_format` to choose an extractor. When the bytes confirm the container but lack evidence for the catalog subtype, the sample goes into the generic CFB or ZIP view. The catalog format remains in the outcome ledger. It checks actual archive and member availability at extraction time, so the legacy `payload_available_locally` field has no effect. Pass `--password-file ./zip-password.txt` for password-protected exports.
 
@@ -68,7 +68,7 @@ sibilla-b extract corpus -i requests.jsonl --root ./samples -o ./manifest-base
 
 Use a full BFsort query JSON export with occurrence rows. The command freezes it and reads `objects/<first-two-hex>/<sha256>`.
 
-A request manifest is JSONL with one row per `sample_id` and a relative `path` under `--root`. Optional fields are `label` (0, 1, or null), `label_source`, `format_id`, `occurrence_ids`, `year`, and `clamav_status`. Supply upstream format evidence for files such as shebang-free shell scripts. Catalog and local evidence can produce an ambiguous route; usable shared features can still be published.
+A request manifest is JSONL with one row per `sample_id` and a relative `path` under `--root`. Optional fields are `label` (0, 1, or null), `label_source`, `format_id`, `occurrence_ids`, `year`, and `clamav_status`. Supply upstream format evidence when available. Loose files and manifest requests with unsupported, unknown, or ambiguous formats receive rejected outcomes and produce no feature rows. Generic container measurements remain available when a supported catalog subtype cannot be confirmed. Existing corpus packages can still be inspected and assembled.
 
 ## Choose an extraction profile
 

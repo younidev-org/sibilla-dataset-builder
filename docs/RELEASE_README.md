@@ -1,6 +1,6 @@
 # Sibilla B quick start
 
-Run from the extracted archive directory on Linux x86-64 GNU. The corpus workflow covers ELF, XLS, DOCX, shell, PPT, PDF, and DOC.
+Run from the extracted archive directory on Linux x86-64 GNU. The corpus workflow covers DOC, DOCX, PDF, PPT, XLS, and XLSX.
 
 ```sh
 ./sibilla-b --help

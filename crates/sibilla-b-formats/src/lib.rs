@@ -93,6 +93,13 @@ fn observe_with_route(
     local.dedup();
 
     let requested = declared.unwrap_or_else(|| resolve_format(&local, catalog));
+    let unsupported = !FormatId::CORPUS.contains(&requested)
+        || (!local.contains(&requested)
+            && local.iter().any(|format| {
+                format.is_concrete()
+                    && !FormatId::CORPUS.contains(format)
+                    && !matches!(format, FormatId::Zip | FormatId::Cfb)
+            }));
     let envelope = match (
         requested.adapter(),
         container.as_ref().map(|(adapter, _)| *adapter),
@@ -112,6 +119,17 @@ fn observe_with_route(
         mime_type: magic.map(|kind| kind.mime_type().to_owned()),
         evidence,
     };
+    if unsupported {
+        let reason = match requested {
+            FormatId::Ambiguous => "ambiguous_format",
+            FormatId::Unknown => "unknown_format",
+            _ => "unsupported_format",
+        };
+        return Observation {
+            resolution,
+            ..Observation::failed(Status::Rejected, "format", reason)
+        };
+    }
     if format == FormatId::Pdf {
         let output = sibilla_b_pdf::PdfExtractor.extract(bytes, limits);
         let stage = match output.error_code.as_deref() {

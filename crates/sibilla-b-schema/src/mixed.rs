@@ -111,13 +111,11 @@ registry! {
 }
 
 impl FormatId {
-    /// Dedicated profiles selected for the BFsort archive corpus.
+    /// Formats eligible for new corpus extraction.
     pub const CORPUS: &[Self] = &[
-        Self::Elf,
         Self::Xls,
         Self::Xlsx,
         Self::Docx,
-        Self::Shell,
         Self::Ppt,
         Self::Pdf,
         Self::Doc,

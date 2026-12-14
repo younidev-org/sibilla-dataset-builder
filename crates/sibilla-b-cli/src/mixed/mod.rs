@@ -187,7 +187,7 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
         let format = if name == "common" {
             None
         } else {
-            Some(FormatId::from_id(&name).context("unknown format ID")?)
+            Some(corpus_format(&name).map_err(anyhow::Error::msg)?)
         };
         let route = format.filter(|format| format.adapter().is_some());
         let view = View::new(route, limits, &registry::registry()?);
@@ -196,7 +196,7 @@ pub fn schema(args: SchemaArgs) -> Result<()> {
             "profile": profile(limits, env!("CARGO_PKG_VERSION")),
             "columns": view.metadata(0).columns})
     } else {
-        let formats: Vec<_> = FormatId::ALL.iter().map(|format|
+        let formats: Vec<_> = FormatId::CORPUS.iter().map(|format|
             json!({"format_id": format, "family": format.family(), "feature_schema_id": format.schema(),
                 "view_id": if format.adapter().is_some() { format.id() } else { "common" }})
         ).collect();

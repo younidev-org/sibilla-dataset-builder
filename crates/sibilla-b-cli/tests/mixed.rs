@@ -60,7 +60,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
     let unknown_id = hash(b"");
     let mismatch = "1".repeat(64);
     let missing = "2".repeat(64);
-    let ambiguous = hash(b"%PDF-1.4\n");
+    let second_pdf = hash(b"%PDF-1.4\n");
     let script_id = hash(b"\xef\xbb\xbf# comment\necho test\n");
     fs::write(root.join("malformed.bin"), pdf).unwrap();
     fs::write(root.join("renamed.pdf"), elf).unwrap();
@@ -76,7 +76,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
             json!({"sample_id": unknown_id, "path": "empty.pdf", "label": 0}),
             json!({"sample_id": mismatch, "path": "empty.pdf"}),
             json!({"sample_id": missing, "path": "missing"}),
-            json!({"sample_id": ambiguous, "path": "other.bin", "format_id": "elf"}),
+            json!({"sample_id": second_pdf, "path": "other.bin", "format_id": "pdf", "label": 0}),
             json!({"sample_id": script_id, "path": "script", "format_id": "shell", "label": 0}),
         ],
     );
@@ -106,11 +106,12 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
     assert_eq!(row(&pdf_id)["extraction_status"], "partial");
     assert_eq!(row(&pdf_id)["catalog_occurrence_count"], 2);
     assert_eq!(row(&elf_id)["format_id"], "elf");
-    assert_eq!(row(&elf_id)["extraction_status"], "success");
+    assert_eq!(row(&elf_id)["failure_reason"], "unsupported_format");
+    assert!(row(&elf_id)["view_id"].is_null());
     assert_eq!(row(&unknown_id)["format_id"], "unknown");
-    assert_eq!(row(&unknown_id)["view_id"], "common");
-    assert_eq!(row(&ambiguous)["format_id"], "ambiguous");
-    assert_eq!(row(&script_id)["feature_schema_id"], "shell-static-v2");
+    assert!(row(&unknown_id)["view_id"].is_null());
+    assert_eq!(row(&script_id)["failure_reason"], "unsupported_format");
+    assert!(row(&script_id)["view_id"].is_null());
     assert_eq!(row(&mismatch)["failure_reason"], "sample_id_mismatch");
     assert_eq!(row(&missing)["failure_reason"], "input_read_failed");
     assert!(row(&mismatch)["view_id"].is_null());
@@ -139,17 +140,6 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
     assert!(pdf_row["pdf.page_count"].is_null());
     let decoded = position("pdf.decoded_stream_size_mean");
     assert_eq!((applies[decoded], observed[decoded]), (b'0', b'0'));
-    let common = View::new(None, metadata.limits, &descriptors);
-    let rows = parquet_rows(&base.join("features/common.parquet"), common.schema()).unwrap();
-    let empty = rows
-        .map(Result::unwrap)
-        .find(|row| row["sample_id"] == unknown_id)
-        .unwrap();
-    assert_eq!(empty["common.size_bytes"], 0);
-    assert_eq!(empty["common.entropy_global"], 0.0);
-    assert!(!empty.contains_key("label"));
-    assert!(!empty.contains_key("common.magic_present"));
-
     let assignments = root.join("assignments.jsonl");
     let dataset = root.join("dataset");
     let assemble = [
@@ -166,7 +156,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
         &assignments,
         &[
             json!({"sample_id": pdf_id, "split": "train", "component_id": "crossing"}),
-            json!({"sample_id": elf_id, "split": "test", "component_id": "crossing"}),
+            json!({"sample_id": second_pdf, "split": "test", "component_id": "crossing"}),
         ],
     );
     let failure = cli(&assemble);
@@ -177,7 +167,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
         &assignments,
         &[
             json!({"sample_id": pdf_id, "split": "train", "component_id": "pdf-group"}),
-            json!({"sample_id": elf_id, "split": "test", "component_id": "elf-group"}),
+            json!({"sample_id": second_pdf, "split": "test", "component_id": "second-pdf-group"}),
         ],
     );
     succeeds(&assemble);
@@ -187,7 +177,7 @@ fn mixed_cli_preserves_partial_unresolved_and_failed_observations() {
         frozen["split_counts"],
         json!({"train": 1, "validation": 0, "test": 1})
     );
-    assert_eq!(frozen["labeled_usable_unassigned"], 2);
+    assert_eq!(frozen["labeled_usable_unassigned"], 0);
 
     fs::write(base.join("masks/pdf.parquet"), b"modified").unwrap();
     let second = root.join("second");
@@ -243,16 +233,11 @@ fn bfsort_snapshot_preserves_occurrences_and_routes_once_per_hash() {
         fs::read(catalog).unwrap()
     );
 
-    let output = succeeds(&["schema", "--format", "elf"]);
-    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(schema["feature_schema_id"], "elf-v2");
-    assert!(
-        schema["columns"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|column| column["id"] == "elf.section_count")
-    );
+    for format in ["elf", "shell", "pe"] {
+        assert!(!cli(&["schema", "--format", format]).status.success());
+    }
+    let schema: Value = serde_json::from_slice(&succeeds(&["schema"]).stdout).unwrap();
+    assert_eq!(schema["formats"].as_array().unwrap().len(), 6);
 }
 
 #[test]
@@ -418,11 +403,6 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
     };
     let mut fixtures = vec![
         (FormatId::Pdf, b"%PDF-1.7\n".to_vec()),
-        (FormatId::Elf, fs::read("/bin/true").unwrap()),
-        (
-            FormatId::Shell,
-            b"#!/usr/bin/env -S bash -eu\necho fixture\n".to_vec(),
-        ),
         (FormatId::Docx, office_fixture("word/document.xml")),
         (FormatId::Xlsx, office_fixture("xl/workbook.xml")),
     ];
@@ -448,6 +428,7 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
     }
     fs::copy(nested.join("sample-2"), samples.join("duplicate.pdf")).unwrap();
     symlink(nested.join("sample-0"), samples.join("ignored-link")).unwrap();
+    fs::write(samples.join("unsupported"), b"#!/bin/sh\n").unwrap();
 
     let base = samples.join("base");
     succeeds(&[
@@ -463,7 +444,13 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
         "2",
     ]);
     let ledger = outcomes(&base);
-    assert_eq!(ledger.len(), FormatId::CORPUS.len());
+    assert_eq!(ledger.len(), FormatId::CORPUS.len() + 1);
+    let rejected = ledger
+        .iter()
+        .find(|row| row["format_id"] == "shell")
+        .unwrap();
+    assert_eq!(rejected["failure_reason"], "unsupported_format");
+    assert!(rejected["view_id"].is_null());
     let mut assignments = Vec::new();
     for (index, (format, bytes)) in fixtures.iter().enumerate() {
         let id = hash(bytes);
@@ -479,9 +466,9 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
     let output = succeeds(&["inspect", base.to_str().unwrap(), "--json", "--columns"]);
     let inspection: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(inspection["catalog_kind"], "files");
-    assert_eq!(inspection["report"]["usable_rows"], 8);
-    assert_eq!(inspection["report"]["catalog_occurrences"], 9);
-    assert!(inspection["views"]["shell"]["columns"].is_array());
+    assert_eq!(inspection["report"]["usable_rows"], 6);
+    assert_eq!(inspection["report"]["catalog_occurrences"], 8);
+    assert!(inspection["views"]["docx"]["columns"].is_array());
 
     let assignment_path = root.join("assignments.jsonl");
     jsonl(&assignment_path, &assignments);
@@ -500,7 +487,7 @@ fn loose_corpus_routes_by_content_and_assembles_all_supported_formats() {
         serde_json::from_slice(&fs::read(dataset.join("dataset_metadata.json")).unwrap()).unwrap();
     assert_eq!(
         metadata["split_counts"],
-        json!({"train": 3, "validation": 3, "test": 2})
+        json!({"train": 2, "validation": 2, "test": 2})
     );
 }
 
@@ -547,9 +534,8 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     fs::create_dir_all(archive_root.join("2022-malware-export")).unwrap();
 
     let pdf = one_page_pdf();
-    // The local detector finds a PDF header. The inventory declares this text as shell.
     let missed = b"# %PDF-1.7\nprintf 'fixture'\n";
-    let unknown = b"#!/bin/sh\necho unknown\n";
+    let unknown = b"%PDF-1.5\n";
     let pdf_id = hash(&pdf);
     let missed_id = hash(missed);
     let unknown_id = hash(unknown);
@@ -569,11 +555,11 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     for (name, bytes) in [
         ("pdf/benign.sample", pdf.as_slice()),
         ("ppt/unconfirmed.sample", compound.as_slice()),
-        ("shell/missed.sample", missed.as_slice()),
-        ("shell/missed-copy.sample", missed.as_slice()),
-        ("shell/unknown.sample", unknown.as_slice()),
-        ("shell/hash-check.sample", b"other".as_slice()),
-        ("shell/size-check.sample", b"tiny".as_slice()),
+        ("pdf/missed.sample", missed.as_slice()),
+        ("pdf/missed-copy.sample", missed.as_slice()),
+        ("pdf/unknown.sample", unknown.as_slice()),
+        ("pdf/hash-check.sample", b"other".as_slice()),
+        ("pdf/size-check.sample", b"tiny".as_slice()),
     ] {
         zip.start_file(name, zip::write::SimpleFileOptions::default())
             .unwrap();
@@ -610,41 +596,41 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
             &missed_id,
             2021,
             missed.len(),
-            "shell",
+            "pdf",
             "1",
             "0",
             "missing.zip",
-            "shell/primary.sample",
+            "pdf/primary.sample",
         ),
         (
             &missed_id,
             2022,
             missed.len(),
-            "shell",
+            "pdf",
             "1",
             "0",
             archive,
-            "shell/missed.sample",
+            "pdf/missed.sample",
         ),
         (
             &missed_id,
             2022,
             missed.len(),
-            "shell",
+            "pdf",
             "1",
             "0",
             archive,
-            "shell/missed-copy.sample",
+            "pdf/missed-copy.sample",
         ),
         (
             &unknown_id,
             2022,
             unknown.len(),
-            "shell",
+            "pdf",
             "NULL",
             "NULL",
             archive,
-            "shell/unknown.sample",
+            "pdf/unknown.sample",
         ),
         (
             &missing_member,
@@ -660,21 +646,21 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
             &missing_archive,
             2022,
             15,
-            "shell",
+            "pdf",
             "1",
             "NULL",
             "absent.zip",
-            "shell/missing.sample",
+            "pdf/missing.sample",
         ),
         (
             &wrong_hash,
             2022,
             5,
-            "shell",
+            "pdf",
             "1",
             "NULL",
             archive,
-            "shell/hash-check.sample",
+            "pdf/hash-check.sample",
         ),
         (
             &compound_id,
@@ -690,17 +676,21 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
             &wrong_size,
             2022,
             6,
-            "shell",
+            "pdf",
             "1",
             "NULL",
             archive,
-            "shell/size-check.sample",
+            "pdf/size-check.sample",
         ),
     ] {
         sql.push_str(&format!(
             "INSERT INTO members VALUES('{id}',{year},{size},'{format}',{label},{scan},'{path}','{member}');"
         ));
     }
+    sql.push_str(&format!(
+        "INSERT INTO members VALUES('{}',2022,1,'shell','1','0','shell.zip','script');",
+        hash(b"excluded shell")
+    ));
     let created = match Command::new("sqlite3").arg(&database).arg(sql).output() {
         Ok(output) => output,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -741,7 +731,7 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
         row(&compound_id)["failure_reason"],
         "container_subtype_unconfirmed"
     );
-    assert_eq!(row(&missed_id)["view_id"], "shell");
+    assert_eq!(row(&missed_id)["view_id"], "pdf");
     assert_eq!(row(&missed_id)["local_format_candidates"], "pdf");
     assert_eq!(row(&missed_id)["is_malware"], true);
     assert_eq!(row(&missed_id)["is_detected"], false);
@@ -767,8 +757,7 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     let inspection = succeeds(&["inspect", base.to_str().unwrap(), "--json"]);
     let inspection: Value = serde_json::from_slice(&inspection.stdout).unwrap();
     assert_eq!(inspection["catalog_kind"], "catalog_sqlite");
-    assert_eq!(inspection["views"]["pdf"]["rows"], 1);
-    assert_eq!(inspection["views"]["shell"]["rows"], 2);
+    assert_eq!(inspection["views"]["pdf"]["rows"], 3);
     assert_eq!(inspection["report"]["usable_rows"], 4);
     assert_eq!(inspection["views"]["cfb"]["rows"], 1);
     let cohorts = inspection["report"]["by_cohort"].as_array().unwrap();
@@ -799,7 +788,7 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
         "--archive-root",
         archive_root.to_str().unwrap(),
         "--format",
-        "pdf,shell",
+        "pdf",
         "--year",
         "2021",
         "--additional-requests",
@@ -830,8 +819,8 @@ fn inventory_v6_reads_archive_members_and_preserves_labels_and_verdicts() {
     let metadata: BaseMetadata =
         serde_json::from_slice(&fs::read(base.join("base_metadata.json")).unwrap()).unwrap();
     let descriptors = registry::registry().unwrap();
-    let shell = View::new(Some(FormatId::Shell), metadata.limits, &descriptors);
-    let rows = parquet_rows(&base.join("features/shell.parquet"), shell.schema()).unwrap();
+    let pdf_view = View::new(Some(FormatId::Pdf), metadata.limits, &descriptors);
+    let rows = parquet_rows(&base.join("features/pdf.parquet"), pdf_view.schema()).unwrap();
     let rows = rows.collect::<Result<Vec<_>, _>>().unwrap();
     assert_eq!(
         rows.iter()
